@@ -7,7 +7,7 @@ import { EVE_AGENT_ID } from './agent/eve-cloud.ts';
 import { readProfileFile } from './config.ts';
 import { isRecord, isString, readJsonOrNull } from './lib/guards.ts';
 
-const CHATS = { telegram: 'Telegram', discord: 'Discord' } as const;
+const CHATS = { telegram: 'Telegram', discord: 'Discord', clickup: 'ClickUp' } as const;
 
 /** Whether the release has no `src/<part>`. False for a release that is gone or unreadable: nothing is known. */
 export const releaseLacks = (release: string, part: string): boolean =>
@@ -21,12 +21,13 @@ export const installedRelease = (directory: string): string | null => {
 
 /** The code a release needs to run eve on Vercel. */
 const EVE_PART = 'agent/eve-cloud.ts';
-const FEATURES = { telegram: ['telegram', 'Telegram'], discord: ['discord', 'Discord'], eve: [EVE_PART, 'eve on Vercel'] } as const;
+const FEATURES = { telegram: ['telegram', 'Telegram'], discord: ['discord', 'Discord'], clickup: ['clickup', 'ClickUp'], eve: [EVE_PART, 'eve on Vercel'] } as const;
 
 /**
  * Refuses what the installed bot can't run: its active release has no code for it. A bot from before Telegram, Discord
  * and eve on Vercel (alpha.9) refuses a profile that names one of those chats, and fails every job on an eve agent it
- * doesn't know, so saving either while that bot still runs (the bot updates once no job is running) would break it.
+ * doesn't know, so saving either while that bot still runs (the bot updates once no job is running) would break it. A
+ * bot from before ClickUp (alpha.10) starts with ClickUp connected but can't serve it, so connecting waits for it too.
  * Nothing installed yet, or a release gone: nothing to protect.
  */
 export const needsNewerBot = (directory: string, feature: keyof typeof FEATURES): void => {
@@ -41,8 +42,9 @@ export const rollbackPauses = (directory: string, release: string): string[] => 
   const lines: string[] = [];
   try {
     const connected = readProfileFile(directory).channels ?? {};
-    const names = (['telegram', 'discord'] as const).filter((chat) => connected[chat] && releaseLacks(release, chat)).map((chat) => CHATS[chat]);
-    if (names.length) lines.push(`${names.join(' and ')} ${names.length > 1 ? 'pause' : 'pauses'} until the bot is updated again.`);
+    const names = (['telegram', 'discord', 'clickup'] as const).filter((chat) => connected[chat] && releaseLacks(release, chat)).map((chat) => CHATS[chat]);
+    const listed = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1) ?? ''}` : names[0];
+    if (listed) lines.push(`${listed} ${names.length > 1 ? 'pause' : 'pauses'} until the bot is updated again.`);
     const agent = readAgentBackend(directory);
     if (agent.backend === 'acp' && agent.agent === EVE_AGENT_ID && releaseLacks(release, EVE_PART)) lines.push('Jobs on eve won’t run until the bot is updated again.');
   } catch { /* a broken profile: rollback still runs, and says what happens */ }

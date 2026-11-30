@@ -4,6 +4,7 @@ Serra follows [Semantic Versioning](https://semver.org) once it reaches 1.0. Unt
 
 ## Unreleased
 
+- Added: **ClickUp Chat:** talk to your bot from ClickUp. ClickUp has no bots, so make a ClickUp member for Serra, then **Settings › Channels** › ClickUp › **Connect** and paste that member's API token (kept in the Keychain, or a 1Password reference); pick the workspace if it is in several. DM the member the code shown to make it yours. DM it for private jobs, or mention it in a channel and it answers in the message's thread; reply there to follow up, and answer questions and approvals by replying with the number. ClickUp's chat API is experimental and has no push, so Serra checks for messages every 10 seconds, within ClickUp's rate limit. No buttons or files there. Owner only for now. See `docs/clickup.md`.
 - Changed: the proposal review says each warning in one short sentence, leads with **Merge into…** when approving would undo a newer change, and a brief update folds its unchanged lines under a plain summary.
 - Changed: your bot also writes a note, for you to approve, when you state a lasting fact about your role, duties or hours without asking it to remember.
 - Fixed: with two notes waiting for the same page, approving the second could silently remove what the first had just added. The second's review now keeps it and says so.
