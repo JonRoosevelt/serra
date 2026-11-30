@@ -454,3 +454,67 @@ test('a merge the owner turns off-limits adds nothing to the index', (t) => {
   service.mergeProposal('2026-11-18-friday.md', { into: 'owner/role.md', reviewed, text: reviewed.proposal.replace('type: preference', 'type: offlimits') });
   assert.equal(read('index.md'), index);
 });
+
+test('approving one of two notes for a page keeps its added bullet in the other', (t) => {
+  const { write, read, service } = profile(t);
+  const rewrite = (body: string) => page({ description: 'The owner\'s role', target: 'owner/role.md' }, body);
+  write('owner/role.md', page({ description: 'The owner\'s role', verified: '2026-11-10' }, '- Owns the API.'));
+  write('proposals/2026-11-18-a.md', rewrite('- Owns the API.\n- Ships on Tuesday.'));
+  write('proposals/2026-11-18-b.md', rewrite('- Owns the API.\n- Reviews every PR.'));
+  assert.equal(service.readProposal('2026-11-18-b.md').since, undefined);
+  service.promoteProposal('2026-11-18-a.md', { reviewed: shown(service, '2026-11-18-a.md'), folder: 'owner' });
+  assert.deepEqual(service.readProposal('2026-11-18-b.md').since, { added: ['- Ships on Tuesday.'], removed: [], applied: true });
+  service.promoteProposal('2026-11-18-b.md', { reviewed: shown(service, '2026-11-18-b.md'), folder: 'owner' });
+  assert.match(read('owner/role.md')!, /- Owns the API\.\n- Reviews every PR\.\n- Ships on Tuesday\.\n$/);
+});
+
+test('a rule replaced since is never merged by itself: the note stays as written and says what it would undo', (t) => {
+  const { write, service } = profile(t);
+  const rewrite = (body: string) => page({ description: 'x', target: 'owner/role.md' }, body);
+  write('owner/role.md', page({ description: 'x' }, '- Ships on Monday.'));
+  write('proposals/2026-11-18-a.md', rewrite('- Ships on Tuesday.\n\n## Replaced\n\n- Ships on Monday. (until 2026-11-18)'));
+  write('proposals/2026-11-18-b.md', rewrite('- Ships on Monday.\n- Reviews every PR.'));
+  const before = service.readProposal('2026-11-18-b.md').proposed;
+  service.promoteProposal('2026-11-18-a.md', { reviewed: shown(service, '2026-11-18-a.md'), folder: 'owner' });
+  const diff = service.readProposal('2026-11-18-b.md');
+  assert.equal(diff.proposed, before);
+  assert.deepEqual(diff.since, { added: ['- Ships on Tuesday.', '- Ships on Monday. (until 2026-11-18)'], removed: ['- Ships on Monday.'], applied: false });
+});
+
+test('an approval that was undone carries nothing into the note still waiting', (t) => {
+  const { write, service } = profile(t);
+  write('owner/role.md', page({ description: 'x' }, '- Owns the API.'));
+  write('proposals/2026-11-18-a.md', page({ description: 'x', target: 'owner/role.md' }, '- Owns the API.\n- Also the SDKs.'));
+  write('proposals/2026-11-18-b.md', page({ description: 'x', target: 'owner/role.md' }, '- Owns the API.\n- Also the docs.'));
+  const before = service.readProposal('2026-11-18-b.md').proposed;
+  const change = service.promoteProposal('2026-11-18-a.md', { reviewed: shown(service, '2026-11-18-a.md'), folder: 'owner' });
+  assert.match(service.readProposal('2026-11-18-b.md').proposed, /Also the SDKs\./);
+  service.undoProposalChange(change.id);
+  assert.equal(service.readProposal('2026-11-18-b.md').proposed, before);
+});
+
+test('a newer rule goes under its heading; a rewritten or later note is left as written', (t) => {
+  const { write, service } = profile(t);
+  const rewrite = (body: string) => page({ description: 'The owner\'s role', target: 'owner/role.md' }, body);
+  write('owner/role.md', page({ description: 'The owner\'s role' }, '## Deploys\n\n- Monday.\n\n## Reviews\n\n- One.'));
+  write('proposals/2026-11-18-a.md', rewrite('## Deploys\n\n- Monday.\n- Freeze in December.\n\n## Reviews\n\n- One.'));
+  write('proposals/2026-11-18-b.md', rewrite('## Deploys\n\n- Monday.\n\n## Reviews\n\n- One.\n- Two.'));
+  service.promoteProposal('2026-11-18-a.md', { reviewed: shown(service, '2026-11-18-a.md'), folder: 'owner' });
+  assert.match(service.readProposal('2026-11-18-b.md').proposed, /- Monday\.\n- Freeze in December\.\n\n## Reviews\n\n- One\.\n- Two\./);
+  // The worker writes the note again: it is the worker's text now, and nothing is added to it.
+  write('proposals/2026-11-18-b.md', rewrite('## Deploys\n\n- Monday.\n\n## Reviews\n\n- Two.'));
+  assert.equal(service.readProposal('2026-11-18-b.md').since, undefined);
+});
+
+test('a page with code or tables is never merged line by line, only warned about', (t) => {
+  const { write, service } = profile(t);
+  const rewrite = (body: string) => page({ description: 'The owner\'s role', target: 'owner/role.md' }, body);
+  write('owner/role.md', page({ description: 'The owner\'s role' }, 'Run:\n\n```\nfoo\n```'));
+  write('proposals/2026-11-18-a.md', rewrite('Run:\n\n```\nfoo\n```\n\n- Ask first.'));
+  write('proposals/2026-11-18-b.md', rewrite('Run:\n\n```\nfoo --fast\n```'));
+  const before = service.readProposal('2026-11-18-b.md').proposed;
+  service.promoteProposal('2026-11-18-a.md', { reviewed: shown(service, '2026-11-18-a.md'), folder: 'owner' });
+  const diff = service.readProposal('2026-11-18-b.md');
+  assert.equal(diff.proposed, before);
+  assert.deepEqual([diff.since?.applied, diff.since?.added], [false, ['- Ask first.']]);
+});

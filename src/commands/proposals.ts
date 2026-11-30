@@ -41,6 +41,7 @@ const command: Command = {
         if (others) log(`${others} also wrote in the thread this came from: approving it in the app asks you to confirm.`);
         if (diff.also?.added) log(`Approving also adds "${diff.also.topic}" to the page's description and index line.`);
         if (diff.proposal.missingTarget) log(`Its target "${diff.proposal.missingTarget}" doesn't exist: approving would add a new page.`);
+        if (diff.since) log(diff.since.applied ? 'The page changed since this was written: shown with the newer lines kept.' : 'The page changed since this was written: approving it as shown would undo that change. Merge it in the app instead.');
         log(`--- proposed: knowledge/proposals/${diff.proposal.path}\n${diff.proposed}`);
         return;
       }

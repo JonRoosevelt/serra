@@ -222,6 +222,24 @@ export const promoteProposalAction: Action = {
 export const othersConfirmText = (others: string): string =>
   `${others} wrote in the thread this note came from, so it may hold their words, not yours. Approving makes it what your bot knows.`;
 
+/** What changed in a note's page since it was written, and whether the note was brought up to date, or null. */
+export const sinceLine = (since: { added: string[]; removed: string[]; applied: boolean } | undefined): string | null => {
+  if (!since) return null;
+  // Without a rule's own full stop, which would double the sentence's.
+  const quoted = (lines: string[]): string => lines.map((line) => `“${line.trim().replace(/^([-*]|\d+\.)\s+/, '').replace(/\.$/, '')}”`).join(', ');
+  const added = since.added.length ? quoted(since.added) : '';
+  const removed = since.removed.length ? quoted(since.removed) : '';
+  if (!since.applied) {
+    return [
+      'This page changed since the note was written, and approving the note as shown would undo some of that.',
+      added ? `It would drop ${added}.` : '',
+      removed ? `It would bring back ${removed}.` : '',
+      'Use Merge into… to keep both.',
+    ].filter(Boolean).join(' ');
+  }
+  return `This page changed since the note was written. It now also keeps ${added}. Check the two don’t disagree.`;
+};
+
 /** What approving adds to the page's description and index line, or why it adds nothing, or null. */
 export const alsoLine = (also: { topic: string; added: boolean } | undefined): string | null => {
   if (!also) return null;
