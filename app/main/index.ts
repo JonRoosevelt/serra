@@ -29,6 +29,8 @@ import { socketStatusSource } from '../../src/status-source.ts';
 import { presenceMap } from '../../src/presence-map.ts';
 import type { ProfilesView } from './bridge.ts';
 import type { TrayProfile } from './tray.logic.ts';
+import { trayUpdateItem } from './tray.logic.ts';
+import { createUpdateNotificationTracker } from './update-notifications.logic.ts';
 import { restartBot, stopBot } from '../../src/bot-service.ts';
 import { createTray, type SerraTray } from './tray.ts';
 import { createMainWindow } from './window.ts';
@@ -40,7 +42,7 @@ import { followProposals, type ProposalsFollower } from './proposals-watch.ts';
 import { followAgentBackend, type AgentBackendFollower } from './agent-backend-watch.ts';
 import { toolPath } from './tool-path.ts';
 import { stopAll as stopToolChecks } from '../../src/exec.ts';
-import { releasesUrl } from '../../src/app-updates.ts';
+import { releasesUrl, type AppUpdateView } from '../../src/app-updates.ts';
 import { createAppUpdater, type AppUpdater } from './app-updater.ts';
 import { menuTemplate } from './menu.ts';
 import { SetupIncomplete } from '../../src/setup-incomplete.ts';
@@ -124,6 +126,33 @@ const start = async (): Promise<void> => {
   };
   const feed = process.env.SERRA_UPDATES_FEED && (!app.isPackaged || loopback(process.env.SERRA_UPDATES_FEED))
     ? process.env.SERRA_UPDATES_FEED : undefined;
+  let window: BrowserWindow | null = null;
+  const windowFocused = (): boolean => Boolean(window && !window.isDestroyed() && window.isVisible() && window.isFocused());
+  let openUpdates = (): void => {};
+  const shownUpdateNotifications = new Set<Notification>();
+  const updateNotifier = createUpdateNotificationTracker({
+    getNotifiedAvailable: () => stored.get().updateNotifiedVersion,
+    setNotifiedAvailable: (version) => stored.set({ ...stored.get(), updateNotifiedVersion: version }),
+  });
+  let lastTrayUpdateKey = '';
+  const handleAppUpdate = (view: AppUpdateView): void => {
+    if (!smoke) {
+      const plan = updateNotifier.onUpdate(view, { windowFocused: windowFocused() });
+      if (plan && Notification.isSupported()) {
+        const notification = new Notification({ title: plan.title, body: plan.body });
+        const done = (): void => { shownUpdateNotifications.delete(notification); };
+        notification.on('click', () => { done(); openUpdates(); });
+        notification.on('close', done);
+        notification.on('failed', (_event, error) => { done(); console.error('[serra] could not show update notification:', error); });
+        shownUpdateNotifications.add(notification);
+        notification.show();
+      }
+    }
+    push('appUpdate', view);
+    const trayItem = trayUpdateItem(view);
+    const key = trayItem ? `${trayItem.label}|${trayItem.enabled}` : '';
+    if (key !== lastTrayUpdateKey) { lastTrayUpdateKey = key; tray?.refresh(); }
+  };
   const appUpdater: AppUpdater = createAppUpdater({
     current: app.getVersion(),
     arch: process.arch,
@@ -138,7 +167,7 @@ const start = async (): Promise<void> => {
     setChoice: (choice) => stored.set({ ...stored.get(), includePrereleases: choice }),
     quit: () => app.quit(),
     openPath: async (path) => { const error = await shell.openPath(path); if (error) throw new Error(error); },
-    push: (view) => push('appUpdate', view),
+    push: handleAppUpdate,
     log: (line) => console.log(`[serra] app update: ${line}`),
   });
   const timers: NodeJS.Timeout[] = [];
@@ -321,7 +350,6 @@ const start = async (): Promise<void> => {
   });
   registerHandlers(ipcMain, handlers, isAppPage);
 
-  let window: BrowserWindow | null = null;
   let resendStatus = (): void => {};
   const open = async (): Promise<BrowserWindow> => {
     const created = createMainWindow({ preload, prefs, isAppUrl: isAppPage });
@@ -353,10 +381,14 @@ const start = async (): Promise<void> => {
     app.focus({ steal: true });
     context.push?.('navigate', target);
   };
+  openUpdates = () => { void showAt('/settings/updates').catch((error: unknown) => console.error('[serra] could not open updates:', error)); };
+  const checkForUpdates = (): void => { openUpdates(); void appUpdater.check(); };
   app.on('second-instance', show);
-  Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(() => {
-    void showAt('/setup').catch((error: unknown) => console.error('[serra] could not open setup:', error));
-  })));
+  Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(
+    () => { void showAt('/setup').catch((error: unknown) => console.error('[serra] could not open setup:', error)); },
+    process.platform,
+    checkForUpdates,
+  )));
   // A bot switch stops the old bot before starting the new one: quitting halfway would leave none running.
   let waitingToQuit = false;
   app.on('before-quit', (event) => {
@@ -372,6 +404,8 @@ const start = async (): Promise<void> => {
   app.on('will-quit', () => {
     for (const timer of timers) clearTimeout(timer);
     stopToolChecks();
+    for (const notification of shownUpdateNotifications) notification.close();
+    shownUpdateNotifications.clear();
     notifications?.stop(); notifications = null; tray?.destroy(); tray = null; proposals?.close(); proposals = null; agentBackendWatch?.close(); agentBackendWatch = null; status.close();
     health.close();
     if (healthTimer) clearTimeout(healthTimer);
@@ -387,6 +421,8 @@ const start = async (): Promise<void> => {
       restart: async () => { await handlers.bot.restart(); },
       openWindow: () => { show(); app.focus({ steal: true }); },
       profiles: trayProfiles,
+      appUpdate: () => appUpdater.view(),
+      openUpdates,
       actions: {
         openServer: (id) => { void showAt(`/settings/servers?server=${id}`).catch((error: unknown) => console.error('[serra] could not open Servers:', error)); },
         open: (dir) => { void switchTo(dir).then(() => { show(); app.focus({ steal: true }); }); },
@@ -432,6 +468,8 @@ const start = async (): Promise<void> => {
   if (smokeUserData) {
     const ok = await runSmokeChecks(first, () => resendStatus());
     // `app.exit` skips `will-quit`, so clean up here.
+    for (const notification of shownUpdateNotifications) notification.close();
+    shownUpdateNotifications.clear();
     notifications?.stop();
     tray?.destroy();
     proposals?.close();

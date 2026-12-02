@@ -60,6 +60,8 @@ export interface AppPrefs {
   setupDraft: Record<string, string> | null;
   /** When to ask for a GitHub star (SERRA-53). Local only: nothing about it leaves the Mac. */
   starPrompt: StarPromptState;
+  /** The newest app release version already notified about (OS or in-app), so background checks don't re-notify. */
+  updateNotifiedVersion: string | null;
 }
 
 /** What setup found on this Mac: the profile in use and any others, each summarised (SERRA-51). */
@@ -557,6 +559,8 @@ export interface SerraApi {
     followApp(): ClearedSource | null;
     /** Brings the bot to the app's version now, even with jobs running (they continue after the restart). */
     syncBot(): { ok: true; waiting: boolean } | { ok: false; error: string };
+    /** The app's current update view from memory (no disk or git I/O), for the shell and sidebar. */
+    appState(): AppUpdateView | null;
     /** Looks for a newer release on GitHub. */
     check(): AppUpdateView;
     /** Starts downloading the available update; progress arrives on `on.appUpdate`. */
@@ -704,7 +708,7 @@ export const bridgeMethods = {
   tools: methods<'tools'>()(['overview', 'clis']),
   updates: methods<'updates'>()([
     'status', 'runningJobs', 'prepare', 'activate', 'rollback', 'syncBot', 'followApp',
-    'check', 'download', 'cancelDownload', 'install', 'openInstaller', 'setPrereleases',
+    'appState', 'check', 'download', 'cancelDownload', 'install', 'openInstaller', 'setPrereleases',
   ]),
   diagnostics: methods<'diagnostics'>()(['run', 'logTail']),
   people: methods<'people'>()(['add']),

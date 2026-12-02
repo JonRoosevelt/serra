@@ -35,6 +35,7 @@ import { Updates } from './screens/Updates.tsx';
 import { Profiles } from './screens/settings/Profiles.tsx';
 import { Servers } from './screens/settings/Servers.tsx';
 import { ProfilesProvider, useProfiles } from './shell/profiles.tsx';
+import { AppUpdateProvider } from './shell/app-update.tsx';
 import { ProfileShortcuts } from './shell/ProfileShortcuts.tsx';
 import { AddSheet } from './shell/AddSheet.tsx';
 import { MoveDialog } from './shell/MoveDialog.tsx';
@@ -43,6 +44,7 @@ import { FollowNavigation } from './shell/navigate.ts';
 import { focusScreen, Shortcuts } from './shell/Shortcuts.tsx';
 import { Sidebar } from './shell/Sidebar.tsx';
 import { StarPrompt } from './shell/StarPrompt.tsx';
+import { UpdatePrompt } from './shell/UpdatePrompt.tsx';
 import { ToastProvider } from './ui/index.ts';
 
 /** The screen for each route. The type makes a route without a screen fail the type check. */
@@ -131,6 +133,7 @@ const Shell = () => {
       <MoveDialog />
       <ScrollToTop />
       <StarPrompt status={status} jobs={currentJobs} />
+      <UpdatePrompt />
     </div>
   );
 };
@@ -152,6 +155,7 @@ export const App = ({ setup }: { setup: SetupProgress | null }) => (
     <ToastProvider>
       <SetupProvider initial={setup}>
         <ProfilesProvider>
+        <AppUpdateProvider>
         <Routes>
           <Route path={`${SETUP_PATH}/*`} element={<SetupFlow />} />
           {/* The old first-run wizard's address (APP-27), from a saved link or an older notification. */}
@@ -160,6 +164,7 @@ export const App = ({ setup }: { setup: SetupProgress | null }) => (
         </Routes>
         <FollowNavigation />
         <Rendered />
+        </AppUpdateProvider>
         </ProfilesProvider>
       </SetupProvider>
     </ToastProvider>
