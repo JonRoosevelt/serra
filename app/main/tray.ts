@@ -4,8 +4,9 @@
 // What it shows comes from `tray.logic.ts`; this file only draws it with Electron.
 import { join } from 'node:path';
 import { BrowserWindow, Menu, Tray, nativeImage, type MenuItemConstructorOptions, type NativeImage } from 'electron';
+import type { AppUpdateView } from '../../src/app-updates.ts';
 import {
-  multiTrayView, trayController, type MultiTrayView, type RowDot, type TrayIcon, type TrayProfile, type TrayStatusFeed, type TrayView,
+  multiTrayView, trayController, trayUpdateItem, type MultiTrayView, type RowDot, type TrayIcon, type TrayProfile, type TrayStatusFeed, type TrayView,
 } from './tray.logic.ts';
 
 /** Menubar icons are 18 points; the 2× copy keeps them sharp on Retina screens. */
@@ -106,6 +107,8 @@ export interface SerraTrayOptions {
   /** Every profile in ⌘ order with its live status. Two or more (and not pinned): the menu lists them. */
   profiles(): readonly TrayProfile[];
   actions: TrayProfileActions;
+  appUpdate?: () => AppUpdateView | null;
+  openUpdates?: () => void;
   log?: (message: string) => void;
 }
 
@@ -115,12 +118,17 @@ export interface SerraTray {
   destroy(): void;
 }
 
-export const createTray = ({ iconsDir, status, profileSelected, restart, openWindow, profiles, actions, log = console.error }: SerraTrayOptions): SerraTray => {
+export const createTray = ({ iconsDir, status, profileSelected, restart, openWindow, profiles, actions, appUpdate, openUpdates, log = console.error }: SerraTrayOptions): SerraTray => {
   const icons = Object.fromEntries(ICONS.map((icon) => [icon, loadIcon(iconsDir, icon, SIZE)])) as Record<TrayIcon, NativeImage>;
   const small = Object.fromEntries(ICONS.map((icon) => [icon, loadIcon(iconsDir, icon, 14)])) as Record<TrayIcon, NativeImage>;
   const tray = new Tray(icons.down);
   tray.setIgnoreDoubleClickEvents(true);
   let destroyed = false;
+
+  const updateItems = (): MenuItemConstructorOptions[] => {
+    const item = trayUpdateItem(appUpdate?.() ?? null);
+    return item ? [{ label: item.label, enabled: item.enabled, click: () => openUpdates?.() }] : [];
+  };
 
   let controller: ReturnType<typeof trayController> | null = null;
   const renderOne = (view: TrayView): void => {
@@ -130,6 +138,7 @@ export const createTray = ({ iconsDir, status, profileSelected, restart, openWin
       { label: view.headline, icon: small[view.icon], enabled: false },
       ...view.details.map((detail): MenuItemConstructorOptions => ({ label: detail.label, enabled: false })),
       { type: 'separator' },
+      ...updateItems(),
       { label: 'Open Serra', click: () => openWindow() },
       { label: view.restart.label, enabled: view.restart.enabled, click: () => { void controller?.restart(); } },
     ];
@@ -190,7 +199,7 @@ export const createTray = ({ iconsDir, status, profileSelected, restart, openWin
         submenu,
       };
     });
-    template.push({ type: 'separator' }, { label: 'Open Serra', click: () => openWindow() });
+    template.push({ type: 'separator' }, ...updateItems(), { label: 'Open Serra', click: () => openWindow() });
     tray.setContextMenu(Menu.buildFromTemplate(template));
   };
 

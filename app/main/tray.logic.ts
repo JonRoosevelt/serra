@@ -1,5 +1,6 @@
 // What the menubar item shows, from the daemon's real status only (spike, UX rules: honest state, no timers).
 // Kept free of Electron so it can be tested; `tray.ts` turns it into a Tray and its menu.
+import type { AppUpdateView } from '../../src/app-updates.ts';
 import type { BotStatus } from '../../src/contracts.ts';
 
 /** Which brand status icon (`assets/brand/serra-status-<icon>.png`) the menubar shows. */
@@ -28,6 +29,40 @@ export interface TrayState {
   /** Why the last restart failed, until the next one starts. */
   restartError: string | null;
 }
+
+export interface TrayUpdateItem {
+  label: string;
+  enabled: boolean;
+}
+
+/** Menubar update item while an app update is available, downloading, ready, or installing. */
+export const trayUpdateItem = (view: AppUpdateView | null): TrayUpdateItem | null => {
+  if (!view) return null;
+  switch (view.state) {
+    case 'available':
+      return { label: `Update available (${view.release.version})…`, enabled: true };
+    case 'downloading': {
+      const pct = view.total ? Math.min(100, Math.floor((view.received / view.total) * 100)) : null;
+      return { label: pct !== null ? `Downloading update (${pct}%)…` : 'Downloading update…', enabled: true };
+    }
+    case 'verifying':
+      return { label: 'Checking update…', enabled: true };
+    case 'ready':
+      return {
+        label: view.install.kind === 'replace' ? `Restart to update (${view.release.version})…` : `Install update (${view.release.version})…`,
+        enabled: true,
+      };
+    case 'installing':
+      return { label: `Installing update (${view.release.version})…`, enabled: false };
+    case 'unavailable':
+    case 'idle':
+    case 'checking':
+    case 'up-to-date':
+    case 'no-build':
+    case 'error':
+      return null;
+  }
+};
 
 export interface TrayView {
   icon: TrayIcon;

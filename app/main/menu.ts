@@ -3,20 +3,21 @@
 import type { MenuItemConstructorOptions } from 'electron';
 
 /** The menu's template. Pure apart from the click, so tests can read it without Electron. */
-export const menuTemplate = (openSetup: () => void, platform: string = process.platform): MenuItemConstructorOptions[] => {
+export const menuTemplate = (openSetup: () => void, platform: string = process.platform, openUpdates?: () => void): MenuItemConstructorOptions[] => {
   const setup: MenuItemConstructorOptions = { label: 'Set Up Serra…', click: openSetup };
+  const updates: MenuItemConstructorOptions[] = openUpdates ? [{ label: 'Check for Updates…', click: openUpdates }] : [];
   return [
     ...(platform === 'darwin'
       ? [{
         role: 'appMenu' as const,
         submenu: [
-          { role: 'about' as const }, { type: 'separator' as const }, setup, { type: 'separator' as const },
+          { role: 'about' as const }, ...updates, { type: 'separator' as const }, setup, { type: 'separator' as const },
           { role: 'services' as const }, { type: 'separator' as const },
           { role: 'hide' as const }, { role: 'hideOthers' as const }, { role: 'unhide' as const }, { type: 'separator' as const },
           { role: 'quit' as const },
         ],
       }]
-      : [{ label: 'File', submenu: [setup, { type: 'separator' as const }, { role: 'quit' as const }] }]),
+      : [{ label: 'File', submenu: [setup, ...updates, { type: 'separator' as const }, { role: 'quit' as const }] }]),
     { role: 'editMenu' },
     { role: 'viewMenu' },
     { role: 'windowMenu' },

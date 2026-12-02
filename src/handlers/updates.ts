@@ -346,6 +346,7 @@ export const updatesService = (context: CoreContext, deps: UpdatesDeps = {}) => 
     },
     // The owner asked: update now even with jobs running (the confirm dialog names them), and retry after a failure.
     syncBot: () => { const profileDir = context.profileDirOrNull(); if (profileDir) failures.delete(profileDir); return syncBot(true); },
+    appState: () => context.appUpdater?.view() ?? null,
     check: () => app().check(),
     download: () => app().download(),
     cancelDownload: () => app().cancel(),

@@ -4,6 +4,8 @@ Serra follows [Semantic Versioning](https://semver.org) once it reaches 1.0. Unt
 
 ## Unreleased
 
+- **App update notifications and persistent sidebar status:** when a newer app release is found, Serra notifies once (a macOS notification when unfocused or closed, or an in-app card with **Download** and **What's new** on any screen), sends a macOS notification if a background download finishes while unfocused, and keeps a persistent row above **Settings** in the sidebar, a badge on **Settings › App › Updates**, a menubar item, and **Check for Updates…** in the app menu even if you dismiss the notification.
+
 ## 0.1.0-alpha.11 (2026-11-30)
 
 - **ClickUp Chat:** talk to your bot from ClickUp. ClickUp has no bots, so make a ClickUp member for Serra, then **Settings › Channels** › ClickUp › **Connect** and paste that member's API token (kept in the Keychain, or a 1Password reference); pick the workspace if it is in several. DM the member the code shown to make it yours. DM it for private jobs, or mention it in a channel and it answers in the message's thread; reply there to follow up, and answer questions and approvals by replying with the number. ClickUp's chat API is experimental and has no push, so Serra checks for messages every 10 seconds, within ClickUp's rate limit. No buttons or files there. Owner only for now. See `docs/clickup.md`.

@@ -13,6 +13,9 @@ import { defaultPath, inSettings, routeForPath, routes, sections, settingsGroups
 import { profileRows, showsSwitcher } from '../profiles.logic.ts';
 import { Avatar, cx } from '../ui/index.ts';
 import { useProfiles } from './profiles.tsx';
+import { useAppUpdate } from './app-update.tsx';
+import { settingsUpdateBadge, type SettingsUpdateBadge } from './update.logic.ts';
+import { UpdateRow } from './UpdateRow.tsx';
 import { OPEN_COMMAND_PALETTE } from './events.ts';
 import { ariaMod, mod } from './keys.ts';
 import { focusScreen } from './Shortcuts.tsx';
@@ -104,7 +107,7 @@ const onNavKey = (event: KeyboardEvent<HTMLElement>): void => {
   links[next]?.focus();
 };
 
-const ScreenLink = ({ route, counts, current }: { route: Route; counts: BadgeCounts; current?: boolean }) => {
+const ScreenLink = ({ route, counts, current, updateBadge }: { route: Route; counts: BadgeCounts; current?: boolean; updateBadge?: SettingsUpdateBadge | null }) => {
   const Icon = routeIcons[route.id as RouteId] ?? Inbox;
   const label = route.navLabel ?? route.label;
   // Jobs shows what needs you; with nothing waiting, what's running.
@@ -120,6 +123,25 @@ const ScreenLink = ({ route, counts, current }: { route: Route; counts: BadgeCou
           className={cx('min-w-4 text-right text-[11px] tabular-nums', key === 'needsYou' ? 'font-semibold text-warn' : 'text-faint')}
         >
           {text}
+        </span>
+      )}
+      {updateBadge && (
+        <span aria-label={updateBadge.ariaLabel} data-update-badge className="inline-flex shrink-0 items-center gap-1.5">
+          {updateBadge.tone !== 'muted' && (
+            <span className={cx('size-1.5 rounded-full', updateBadge.tone === 'up' ? 'bg-up' : 'bg-down')} aria-hidden />
+          )}
+          <span
+            className={cx(
+              'inline-flex h-4 items-center rounded-full px-1.5 text-[10.5px] font-medium tabular-nums',
+              updateBadge.tone === 'up'
+                ? 'bg-up/15 text-up'
+                : updateBadge.tone === 'down'
+                ? 'bg-down/15 text-down'
+                : 'text-faint',
+            )}
+          >
+            {updateBadge.text}
+          </span>
         </span>
       )}
     </>
@@ -162,6 +184,8 @@ export const Sidebar = ({ status, counts }: { status: BotStatus | null; counts: 
   const settingsRoutes: readonly Route[] = routes.filter((route) => route.section === 'settings');
   const { view: profiles, servers } = useProfiles();
   const active = showsSwitcher(profiles, servers) ? profileRows(profiles, status, '⌘', servers).find((row) => row.active) : undefined;
+  const appUpdate = useAppUpdate();
+  const updateBadge = settingsUpdateBadge(appUpdate);
   // Settings › Servers shows from the first paired server (UX rule D4).
   const shown = (route: Route): boolean => route.id !== 'settings-servers' || servers.length > 0;
   return (
@@ -208,7 +232,8 @@ export const Sidebar = ({ status, counts }: { status: BotStatus | null; counts: 
             );
           })}
         </div>
-        <div className="shrink-0 border-t border-line px-2 py-2">
+        <div className="flex shrink-0 flex-col gap-1.5 border-t border-line px-2 py-2">
+          <UpdateRow />
           <Link to={last.settings} data-nav aria-keyshortcuts={`${ariaMod}+,`} className={itemClass(false)}>
             <Settings size={15} strokeWidth={1.75} aria-hidden className={iconClass} />
             <span className="flex-1">Settings</span>
@@ -235,7 +260,9 @@ export const Sidebar = ({ status, counts }: { status: BotStatus | null; counts: 
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-3">
           {settingsGroups.map((group) => (
             <Group key={group} id={`settings-${group}`} heading={group}>
-              {settingsRoutes.filter((route) => route.group === group && shown(route)).map((route) => <ScreenLink key={route.id} route={route} counts={counts} />)}
+              {settingsRoutes.filter((route) => route.group === group && shown(route)).map((route) => (
+                <ScreenLink key={route.id} route={route} counts={counts} updateBadge={route.id === 'updates' ? updateBadge : null} />
+              ))}
             </Group>
           ))}
         </div>

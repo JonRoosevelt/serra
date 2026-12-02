@@ -12,6 +12,7 @@ export const defaultPrefs: AppPrefs = {
   includePrereleases: null,
   setupDraft: null,
   starPrompt: { since: null, finished: 0, asks: 0, shownIn: null, snoozedUntil: null, done: false },
+  updateNotifiedVersion: null,
 };
 
 /** Where prefs are read from and saved to. */
@@ -84,6 +85,9 @@ const parseField = (key: string, value: unknown): Partial<AppPrefs> => {
     }
     case 'starPrompt':
       return { starPrompt: parseStarPrompt(value) };
+    case 'updateNotifiedVersion':
+      if (value !== null && (typeof value !== 'string' || value.length > 64)) throw new Error('updateNotifiedVersion must be a version or null.');
+      return { updateNotifiedVersion: value };
     case 'window': {
       if (!isRecord(value)) throw new Error('window must be an object.');
       const { width, height, x, y, maximized } = value;
