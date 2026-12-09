@@ -7,6 +7,7 @@ import { basename, join, relative, resolve, sep } from 'node:path';
 import { agentChoices, readAgentBackend, writeAgentBackend } from '../agent/acp-agents.ts';
 import { stopBot, type BotServiceOptions } from '../bot-service.ts';
 import { defaultProfileRoot, loadConfig } from '../config.ts';
+import { DEFAULT_ORCA_BIN, findOrca, type OrcaRunner } from '../orca.ts';
 import { hasServiceHost, serviceHost } from '../service.ts';
 import { backupProfile } from '../profile-backup.ts';
 import { createSetupProfile, setupProgress } from '../setup.ts';
@@ -33,6 +34,10 @@ export interface ProfilesDeps {
   now?: () => Date;
   /** The Keychain eve's bypass secret is kept in (tests: a fake). */
   eve?: EveDeps;
+  /** Default Orca app bundle path, runner, and platform overrides (tests). */
+  orcaDefaultBin?: string;
+  orcaExec?: OrcaRunner;
+  platform?: NodeJS.Platform;
 }
 
 const PINNED = 'Serra was started with a profile given on the command line, so it can’t switch here. Quit and open it without --profile.';
@@ -122,6 +127,17 @@ export const profilesHandlers = (context: CoreContext, deps: ProfilesDeps = {}):
         eve = eveInput(input.eve);
         const { host } = normalizeEveUrl(eve.url);
         if (eve.accept.trim().toLowerCase() !== host.toLowerCase()) throw new Error(eveSentence('consent', host));
+      } else if (agent === 'orca') {
+        const platform = deps.platform ?? process.platform;
+        if (platform !== 'darwin') throw new Error('Orca is only supported on macOS today.');
+        const path = await (deps.searchPath ?? toolSearchPath)();
+        const found = await findOrca(path, {
+          env: deps.orcaDefaultBin !== undefined ? {} : process.env,
+          defaultBin: deps.orcaDefaultBin ?? DEFAULT_ORCA_BIN,
+          platform,
+          ...(deps.orcaExec ? { exec: deps.orcaExec } : {}),
+        });
+        if (!found) throw new Error('Orca isn’t installed on this Mac.');
       } else if (agent !== null) {
         // Checked before anything is written, so a missing agent leaves no half-made profile.
         const path = await (deps.searchPath ?? toolSearchPath)();
@@ -140,6 +156,7 @@ export const profilesHandlers = (context: CoreContext, deps: ProfilesDeps = {}):
         writeProfilesFile(root, withLooks(file, [...others, ref]));
       }
       if (eve) await saveEve(directory, eve, deps.eve);
+      else if (agent === 'orca') writeAgentBackend(directory, { backend: 'orca' });
       else if (agent !== null) writeAgentBackend(directory, { backend: 'acp', agent });
       context.selectProfile(directory, { setupFinished: true });
       changed();

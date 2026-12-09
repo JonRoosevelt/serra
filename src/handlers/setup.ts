@@ -17,6 +17,7 @@ import {
 } from '../setup.ts';
 import { hasServiceHost } from '../service.ts';
 import { run } from '../t3.ts';
+import { DEFAULT_ORCA_BIN, findOrca, type OrcaRunner } from '../orca.ts';
 import { findT3, installedKnownAgents, writeAgentBackend } from '../agent/acp-agents.ts';
 import { toolSearchPath } from '../shell-path.ts';
 import type { Handlers, SetupAgent, SetupDetection } from '../api.ts';
@@ -51,6 +52,10 @@ export interface SetupDeps {
   searchPath?: () => Promise<string>;
   /** The home folder T3 Code installs into (tests: a temp folder). */
   home?: string;
+  /** Default Orca app bundle path, runner, and platform overrides (tests). */
+  orcaDefaultBin?: string;
+  orcaExec?: OrcaRunner;
+  platform?: NodeJS.Platform;
 }
 
 const DRAFT_FIELDS = [
@@ -95,11 +100,24 @@ export const setupHandlers = (context: CoreContext, deps: SetupDeps = {}): Handl
   const root = deps.root ?? context.profileRoot ?? defaultProfileRoot;
   const home = deps.home ?? homedir();
   const searchPath = deps.searchPath ?? toolSearchPath;
-  /** The coding agents on this Mac: T3 first when it's there, then each known ACP agent whose command is installed. */
+  /** The coding agents on this Mac: T3 first when it's there, Orca when installed, then each known ACP agent whose command is installed. */
   const agentsHere = async (): Promise<{ t3: string | null; agents: SetupAgent[] }> => {
     const path = await searchPath();
     const t3 = findT3(path, home);
-    return { t3, agents: [...(t3 ? [{ id: 't3', name: 'T3 Code' }] : []), ...installedKnownAgents(path)] };
+    const orca = await findOrca(path, {
+      env: deps.home !== undefined || deps.orcaDefaultBin !== undefined ? {} : process.env,
+      defaultBin: deps.orcaDefaultBin ?? (deps.home ? join(home, 'Applications/Orca.app/Contents/Resources/bin/orca') : DEFAULT_ORCA_BIN),
+      ...(deps.platform !== undefined ? { platform: deps.platform } : {}),
+      ...(deps.orcaExec ? { exec: deps.orcaExec } : {}),
+    });
+    return {
+      t3,
+      agents: [
+        ...(t3 ? [{ id: 't3', name: 'T3 Code' }] : []),
+        ...(orca ? [{ id: 'orca', name: 'Orca' }] : []),
+        ...installedKnownAgents(path),
+      ],
+    };
   };
   const find = deps.findNode ?? ((profileDir: string) => findNode(profileDir));
   const echo = deps.echo ?? ((line: string) => console.log(`[serra] ${line}`));
@@ -249,7 +267,8 @@ export const setupHandlers = (context: CoreContext, deps: SetupDeps = {}): Handl
       if (!agent && draft.agent === 't3' && !draft.t3Bin && !here?.t3) throw new Error('T3 Code isn’t installed on this Mac. Pick another coding agent.');
       if (!agent && !draft.t3Bin && here?.t3 && here.t3 !== join(home, '.t3/bin/t3')) draft.t3Bin = here.t3;
       const directory = await createSetupProfile(draft, { root });
-      if (agent) writeAgentBackend(directory, { backend: 'acp', agent });
+      if (agent === 'orca') writeAgentBackend(directory, { backend: 'orca' });
+      else if (agent) writeAgentBackend(directory, { backend: 'acp', agent });
       // Remember the new profile so the app (and its next launch from Finder) manages it.
       context.selectProfile(directory, { setupFinished: true });
       const current = context.profileDirOrNull();

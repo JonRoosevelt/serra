@@ -39,31 +39,33 @@ const realRoots = (roots: string[]): string[] => roots.flatMap((root) => {
  * Resolved at each check: a folder made after Serra started (the first ACP worktree) still counts. The app's Jobs ›
  * Chat shows images from these too (src/agent/runs-view.ts), so an image the reply shares in Slack shows there.
  */
-export const allowedRoots = (): string[] => realRoots([
+export const allowedRoots = (extra: readonly string[] = []): string[] => [...new Set(realRoots([
   `${homedir()}/.codex/generated_images`,
   `${homedir()}/.t3/worktrees`,
   // Worktrees Serra makes for a job on an ACP agent (src/agent/worktree.ts).
   `${homedir()}/.serra/worktrees`,
+  ...extra,
   `${homedir()}/.claude/qa-runs`,
   `${homedir()}/.codex/qa-runs`,
   tmpdir(),
   '/tmp',
   '/private/tmp',
   '/private/var/folders',
-]);
+]))];
 
 /**
  * Where a linked deliverable (HTML, PDF, ZIP, text) may come from: QA runs, worktrees and /tmp. Narrower than images,
  * since any file type goes: the per-user temp area (macOS `/var/folders`) holds other programs' files.
  */
-const fileRoots = (): string[] => realRoots([
+const fileRoots = (extra: readonly string[] = []): string[] => [...new Set(realRoots([
   `${homedir()}/.t3/worktrees`,
   `${homedir()}/.serra/worktrees`,
+  ...extra,
   `${homedir()}/.claude/qa-runs`,
   `${homedir()}/.codex/qa-runs`,
   '/tmp',
   '/private/tmp',
-]);
+]))];
 
 /** The real path of `path` when it lies under an allowed root and is at most `max` bytes, or the reason it can't be shared. */
 const checkShareable = (path: string, max: number, roots = allowedRoots()): { path: string } | { problem: string } => {
@@ -81,11 +83,11 @@ const checkShareable = (path: string, max: number, roots = allowedRoots()): { pa
 };
 
 /** The real path of an image a worker may share, or the reason it can't be shared. */
-const checkImage = (path: string): { path: string } | { problem: string } => {
+const checkImage = (path: string, roots: string[]): { path: string } | { problem: string } => {
   const type = extname(path).toLowerCase();
   const isVideo = VIDEO_TYPES.has(type);
   if (!isVideo && !IMAGE_TYPES.has(type)) return { problem: 'not an image or video file' };
-  return checkShareable(path, isVideo ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES);
+  return checkShareable(path, isVideo ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES, roots);
 };
 
 /**
@@ -102,13 +104,16 @@ export type Upload = (file: WorkerFile) => Promise<Error | null | 'refused'>;
  * A link that can't be shared stays as it is, for `localLinksToText` to turn into plain text.
  * Returns the reply to post as text.
  */
-export const shareImages = async (text: string, upload: Upload): Promise<string> => {
+export const shareImages = async (text: string, upload: Upload, extraRoots: readonly string[] = []): Promise<string> => {
   let stopped = false;
   const embeds = [...text.matchAll(LOCAL_IMAGE)];
   const links = [...text.matchAll(LOCAL_FILE_LINK)].filter(([, , bracketed, plain]) =>
     FILE_TYPES.has(extname(bracketed ?? plain ?? '').toLowerCase()),
   );
   if (embeds.length === 0 && links.length === 0) return text;
+
+  const imageRoots = allowedRoots(extraRoots);
+  const deliverableRoots = fileRoots(extraRoots);
 
   /** Real paths already uploaded by this reply, images and files alike, so nothing is posted twice. */
   const sent = new Set<string>();
@@ -123,7 +128,7 @@ export const shareImages = async (text: string, upload: Upload): Promise<string>
       notes.set(embed, `_(image "${label}" not attached: more than ${MAX_IMAGES} in one reply)_`);
       continue;
     }
-    const checked = checkImage(path);
+    const checked = checkImage(path, imageRoots);
     if ('problem' in checked) {
       notes.set(embed, `_(image "${label}" not attached: ${checked.problem})_`);
       continue;
@@ -151,7 +156,7 @@ export const shareImages = async (text: string, upload: Upload): Promise<string>
     if (!path || attached.has(link)) continue;
     const name = rawLabel?.replaceAll('`', '').trim();
     const label = !name || name === path ? basename(path) : rawLabel!.trim();
-    const checked = checkShareable(path, MAX_FILE_BYTES, fileRoots());
+    const checked = checkShareable(path, MAX_FILE_BYTES, deliverableRoots);
     if ('problem' in checked) continue;
     if (!sent.has(checked.path)) {
       if (files >= MAX_FILES) continue;

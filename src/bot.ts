@@ -24,6 +24,7 @@ import { worktreeRun, type AgentBackend, type QuestionRequest } from './agent/ba
 import { singleBackend, type AgentBackends } from './agent/pool.ts';
 import { attachedImages } from './agent/images.ts';
 import { createT3Backend } from './agent/t3.ts';
+import { OrcaError, orcaWorktreesDir } from './orca.ts';
 import { findThreads, jobThreadInput, run, sendToThread, showThread, startThread } from './t3.ts';
 import { answerQuestion, listQuestions, type T3QuestionRequest } from './t3-questions.ts';
 import { FOLLOW_UP_MS, follow, followed, forgetRun, looksRunning, replied, RECENT_MESSAGES, seeRun, seenRun, settle, step, stopWaiting, waitFor, waitStep, withProgress, type PollStep } from './lifecycle.ts';
@@ -190,7 +191,10 @@ export const createBot = ({
   };
 
   /** Paths a reply may name. Inside these, a local path is shown from the repository root. */
-  const pathRoots = { repos: [config.project, ...config.repositories.map((repo) => repo.path)], worktrees: [join(homedir(), '.t3/worktrees'), join(homedir(), '.serra/worktrees')] };
+  const basePathRoots = { repos: [config.project, ...config.repositories.map((repo) => repo.path)], worktrees: [join(homedir(), '.t3/worktrees'), join(homedir(), '.serra/worktrees')] };
+  const isOrcaJob = (job: Pick<Job, 'backend'>): boolean => job.backend === 'orca' || (job.backend?.startsWith('orca:') ?? false);
+  const pathRootsFor = (job: Pick<Job, 'backend'>) =>
+    isOrcaJob(job) ? { repos: basePathRoots.repos, worktrees: [...basePathRoots.worktrees, orcaWorktreesDir()] } : basePathRoots;
 
   /** A person's name as the chat shows it, safe to use as a speaker label. */
   const displayName = async (user: PersonId): Promise<string> => speakerName(await chat.displayName(user));
@@ -305,6 +309,17 @@ export const createBot = ({
 
   const notify = (channel: string, threadTs: string, notice: Notice): Promise<unknown> =>
     chat.notice({ conversation: channel, thread: threadTs }, notice);
+
+  /** Jobs whose thread was told Orca is down during this outage, so a 15 s poll doesn't repeat it. */
+  const orcaDownNotified = new Set<string>();
+  /** Tells the thread once that Orca can't be reached; a later successful read clears the mark for the next outage. */
+  const noticeOrcaDown = async (key: string, job: Pick<Job, 'channel' | 'threadTs'>, error: unknown): Promise<void> => {
+    if (!(error instanceof OrcaError) || (error.code !== 'runtime_unavailable' && error.code !== 'missing_binary')
+      || orcaDownNotified.has(key)) return;
+    orcaDownNotified.add(key);
+    await notify(job.channel, job.threadTs, { kind: 'orca-unavailable' })
+      .catch((failure: unknown) => logger.warn(`Couldn't say Orca isn't running in ${key}: ${errorMessage(failure)}`));
+  };
 
   const refuse = (msg: IncomingMessage): Promise<void> => notify(msg.channel, msg.threadTs, { kind: 'refused' }).then(() => undefined);
 
@@ -606,9 +621,9 @@ export const createBot = ({
       }
       if (before && before.revoked.length > 0) replaced = { kind: 'withheld' };
       else {
-        const shared = await share(review.reply, uploadFor(job));
+        const shared = await share(review.reply, uploadFor(job), isOrcaJob(job) ? [orcaWorktreesDir()] : []);
         uploaded = shared !== review.reply;
-        markdown = localLinksToText(shared, pathRoots).trim() || (agentOf(job).key === 't3' ? '(No reply text. Check the T3 thread.)' : '(No reply text. Check the transcript in Serra › Jobs.)');
+        markdown = localLinksToText(shared, pathRootsFor(job)).trim() || (agentOf(job).key === 't3' ? '(No reply text. Check the T3 thread.)' : '(No reply text. Check the transcript in Serra › Jobs.)');
       }
     }
     // The owner is pinged for a new blocker, and cc'd once so they follow a thread someone else started. Not on every reply.
@@ -703,7 +718,7 @@ export const createBot = ({
     if (!run || now() - Date.parse(run.at) < PROGRESS_AFTER_MS || !next.waits) return;
     const note = latestNote(runId, messages);
     if (!note) return;
-    const text = `⏳ Still on it: ${oneParagraph(localLinksToText(note, pathRoots))}`;
+    const text = `⏳ Still on it: ${oneParagraph(localLinksToText(note, pathRootsFor(job)))}`;
     if (run.progress?.text === text) return;
     // A progress note is the worker's own words: none from a thread whose knowledge was taken back, checked by
     // `deliver` right before it goes out.
@@ -997,10 +1012,17 @@ export const createBot = ({
     });
   };
 
-  /** Secrets, approvals and forms the chat cannot display stay in T3. Queued follow-ups wait for their resolution. */
+  /** Secrets, approvals and forms the chat cannot display stay in T3, Orca, or the app. Queued follow-ups wait for their resolution. */
   const postWaitingNotice = async (key: string, job: Job, thread: T3Thread): Promise<void> => {
     await setLoading(job.channel, job.threadTs, false, job.loadingRequested === true);
-    await notify(job.channel, job.threadTs, agentOf(job).capabilities.transcriptLink ? { kind: 'waiting-in-t3', link: t3LinkOf(thread.link) } : { kind: 'waiting-in-t3', link: null, where: 'app' });
+    const agent = agentOf(job);
+    await notify(
+      job.channel,
+      job.threadTs,
+      agent.capabilities.transcriptLink
+        ? { kind: 'waiting-in-t3', link: t3LinkOf(thread.link) }
+        : { kind: 'waiting-in-t3', link: null, where: agent.id === 'orca' ? 'orca' : 'app' },
+    );
     updateJob(key, (latest) => ({ phase: waitFor(latest.phase), ownerFollows: true, lastActivityAt: new Date(now()).toISOString() }));
     logger.info(`T3 thread ${job.threadId} is waiting on a request; told the owner in ${key}`);
     events('waiting_in_t3', { key, t3ThreadId: job.threadId });
@@ -1307,9 +1329,13 @@ export const createBot = ({
       for (const [key, job] of allJobs()) {
         if (job.staleCopies?.length) await exclusive(key, () => retryStaleCopies(key)).catch((error: unknown) => logger.debug(`Retrying copies in ${key} failed: ${errorMessage(error)}`));
         if (!isDue(key, job, at)) continue;
-        await exclusive(key, () => pollJob(key)).catch((error: unknown) => {
-          logger.error(`Polling ${key} (T3 thread ${job.threadId}) failed: ${errorMessage(error)}`);
-        });
+        try {
+          await exclusive(key, () => pollJob(key));
+          orcaDownNotified.delete(key);
+        } catch (error: unknown) {
+          logger.error(`Polling ${key} (${job.backend ?? 't3'} thread ${job.threadId}) failed: ${errorMessage(error)}`);
+          await noticeOrcaDown(key, job, error);
+        }
       }
     } finally {
       polling = false;
@@ -1349,7 +1375,7 @@ export const createBot = ({
     const cleared = await clearEyes(saved);
     await finishLoading(key, saved);
     updateJob(key, (latest) => ({ ...withoutReactions(latest, cleared), phase: settle() }));
-    logger.info(`${key} was saved as running, but T3 thread ${saved.threadId} isn't: cleared it.`);
+    logger.info(`${key} was saved as running, but its ${saved.backend ?? 't3'} thread ${saved.threadId} isn't: cleared it.`);
     events('job_reconciled', { key, t3ThreadId: saved.threadId, unposted });
   };
 
@@ -1360,9 +1386,14 @@ export const createBot = ({
    */
   const reconcile = async (): Promise<void> => {
     for (const [key] of allJobs()) {
-      await exclusive(key, () => reconcileJob(key)).catch((error: unknown) => {
-        logger.warn(`Checking whether ${key} still runs in T3 failed: ${errorMessage(error)}`);
-      });
+      try {
+        await exclusive(key, () => reconcileJob(key));
+        orcaDownNotified.delete(key);
+      } catch (error: unknown) {
+        logger.warn(`Checking whether ${key} still runs failed: ${errorMessage(error)}`);
+        const job = getJob(key);
+        if (job) await noticeOrcaDown(key, job, error);
+      }
     }
   };
 

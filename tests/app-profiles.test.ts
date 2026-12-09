@@ -455,3 +455,58 @@ test('Remove saves nothing away when the backup can’t be made, and leaves the 
   // Without a Trash (a test, a smoke run), nothing is removed at all.
   await assert.rejects(async () => f.handlers(f.context(saitama, { trashItem: undefined })).remove('local/scout'), /Trash/);
 });
+
+test('Add… › Profile supports Orca when installed and agentName formats Orca labels', async (t) => {
+  const f = fixture(t);
+  const saitama = f.profile('saitama');
+  const ctx = f.context(saitama);
+  const binDir = join(f.base, 'orca-bin');
+  mkdirSync(binDir);
+  const missingBundle = join(f.base, 'no-orca-bundle');
+  const draft = {
+    botName: 'OrcaBot',
+    ownerName: 'Alex',
+    ownerSlackUserId: OWNER,
+    githubLogin: 'alex',
+    projectPath: '/Users/you/project',
+    remote: 'origin',
+    baseRef: 'origin/main',
+    githubRepo: 'acme/project',
+  };
+
+  const withoutOrca = profilesHandlers(engineContext(ctx), {
+    root: f.root,
+    launchAgentsDir: f.agents,
+    searchPath: async () => binDir,
+    orcaDefaultBin: missingBundle,
+    platform: 'darwin',
+  });
+  await assert.rejects(
+    async () => withoutOrca.create({ draft, color: null, agent: 'orca' }),
+    /Orca isn’t installed on this Mac/,
+  );
+
+  writeFileSync(join(binDir, 'orca'), '#!/bin/sh\nprintf \'{"ok":true,"result":{"app":{"running":false},"runtime":{"reachable":false,"state":"stopped"}}}\\n\'\n', { mode: 0o755 });
+
+  // Non-macOS refuses creating an Orca profile even when an `orca` binary is on PATH.
+  const linuxProfiles = profilesHandlers(engineContext(ctx), {
+    root: f.root,
+    launchAgentsDir: f.agents,
+    searchPath: async () => binDir,
+    orcaDefaultBin: missingBundle,
+    platform: 'linux',
+  });
+  await assert.rejects(
+    async () => linuxProfiles.create({ draft, color: null, agent: 'orca' }),
+    /Orca is only supported on macOS today/,
+  );
+
+  await withoutOrca.create({ draft, color: null, agent: 'orca' });
+  const createdDir = join(f.root, 'orcabot');
+  const listed = await withoutOrca.list();
+  assert.equal(listed.profiles.find((p) => p.name === 'OrcaBot')?.agent, 'Orca');
+
+  writeFileSync(join(createdDir, 'agent-backend.json'), JSON.stringify({ backend: 'orca', orca: { agent: 'claude' } }));
+  const relisted = await withoutOrca.list();
+  assert.equal(relisted.profiles.find((p) => p.name === 'OrcaBot')?.agent, 'Orca (claude)');
+});
