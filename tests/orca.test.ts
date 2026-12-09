@@ -470,6 +470,7 @@ test('showOrcaAgent, readOrcaAgent, listOrcaAgents, sendOrcaMessage, and settleO
         ],
       });
     }
+    if (args[0] === 'agent' && args[1] === 'send') return okJson({ requestId: 'req-send-1', accepted: true });
     if (args[0] === 'orchestration' && args[1] === 'send') return okJson({ delivered: true });
     if (args[0] === 'worktree' && args[1] === 'set') return okJson({ updated: true });
     throw new Error(`unexpected: ${args.join(' ')}`);
@@ -492,8 +493,28 @@ test('showOrcaAgent, readOrcaAgent, listOrcaAgents, sendOrcaMessage, and settleO
   assert.equal(listed.length, 1);
   assert.equal(listed[0]?.orcaSessionId, 'orca_session_id:sess-1');
 
-  await sendOrcaMessage('sess-1', 'Line 1\nLine 2', '/Users/you/bin/orca', { exec });
+  await sendOrcaMessage('sess-1', '- Line 1\nLine 2', '/Users/you/bin/orca', { exec });
   assert.deepEqual(calls[3]?.args, [
+    'agent', 'send',
+    '--id', 'orca_session_id:sess-1',
+    '--text=- Line 1\nLine 2',
+    '--json',
+  ]);
+
+  // Already-prefixed sessionId is not double-prefixed
+  await sendOrcaMessage('orca_session_id:sess-1', 'Ping', '/Users/you/bin/orca', { exec });
+  assert.equal(calls[4]?.args[3], 'orca_session_id:sess-1');
+
+  // Older Orca without `agent send` falls back to `orchestration send --body-file -` on stdin.
+  const legacy = makeRunner(({ args }) => {
+    if (args[0] === 'agent' && args[1] === 'send') {
+      return errJson('invalid_argument', 'Unknown command: agent send');
+    }
+    if (args[0] === 'orchestration' && args[1] === 'send') return okJson({ delivered: true });
+    throw new Error(`unexpected: ${args.join(' ')}`);
+  });
+  await sendOrcaMessage('sess-1', 'Legacy follow-up', '/Users/you/bin/orca', { exec: legacy.exec });
+  assert.deepEqual(legacy.calls[1]?.args, [
     'orchestration', 'send',
     '--from', 'serra',
     '--to', 'orca_session_id:sess-1',
@@ -501,11 +522,20 @@ test('showOrcaAgent, readOrcaAgent, listOrcaAgents, sendOrcaMessage, and settleO
     '--body-file', '-',
     '--json',
   ]);
-  assert.equal(calls[3]?.input, 'Line 1\nLine 2');
+  assert.equal(legacy.calls[1]?.input, 'Legacy follow-up');
 
-  // Already-prefixed sessionId is not double-prefixed
-  await sendOrcaMessage('orca_session_id:sess-1', 'Ping', '/Users/you/bin/orca', { exec });
-  assert.equal(calls[4]?.args[5], 'orca_session_id:sess-1');
+  // Real errors from `agent send` (such as agent_unknown) propagate without falling back to orchestration mail.
+  const missing = makeRunner(({ args }) => {
+    if (args[0] === 'agent' && args[1] === 'send') {
+      return errJson('agent_unknown', 'No agent orca_session_id:sess-404 on this Orca.');
+    }
+    throw new Error(`must not fall back: ${args.join(' ')}`);
+  });
+  await assert.rejects(
+    sendOrcaMessage('sess-404', 'Hello', '/Users/you/bin/orca', { exec: missing.exec }),
+    (error: unknown) => error instanceof OrcaError && error.code === 'agent_unknown',
+  );
+  assert.equal(missing.calls.length, 1);
 
   await settleOrcaWorktree('repo-1::/Users/you/orca/workspaces/a', '/Users/you/bin/orca', { exec });
   assert.deepEqual(calls[5]?.args, [
@@ -658,15 +688,23 @@ process.stdin.on('end', () => {
     console.log(JSON.stringify({ ok: false, error: { code: 'runtime_unavailable', message: 'Orca daemon offline' } }));
     process.exit(1);
   }
+  if (args[0] === 'agent' && args[1] === 'send' && args.includes('orca_session_id:sess-legacy')) {
+    console.log(JSON.stringify({ ok: false, error: { code: 'invalid_argument', message: 'Unknown command: agent send' } }));
+    process.exit(1);
+  }
   console.log(JSON.stringify({ ok: true, result: { delivered: true } }));
 });
 `,
     { mode: 0o700 },
   );
 
-  await sendOrcaMessage('sess-stdin', 'Multi-line\nfollow-up body', fakeBin);
+  await sendOrcaMessage('sess-chat', 'Multi-line\nfollow-up body', fakeBin);
+  const direct = JSON.parse(readFileSync(capture, 'utf8')) as { args: string[]; input: string };
+  assert.deepEqual(direct.args, ['agent', 'send', '--id', 'orca_session_id:sess-chat', '--text=Multi-line\nfollow-up body', '--json']);
+
+  await sendOrcaMessage('sess-legacy', 'Legacy\nfollow-up body', fakeBin);
   const captured = JSON.parse(readFileSync(capture, 'utf8')) as { args: string[]; input: string };
-  assert.equal(captured.input, 'Multi-line\nfollow-up body');
+  assert.equal(captured.input, 'Legacy\nfollow-up body');
   assert.ok(captured.args.includes('--body-file'));
   await assert.rejects(
     orcaStatus(fakeBin),

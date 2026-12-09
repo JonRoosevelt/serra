@@ -741,19 +741,47 @@ const recoverTimedOutStart = async (
   return { sessionId: rawSessionId(only.orcaSessionId), worktreeId: only.worktreeId };
 };
 
-/** Sends a follow-up message to an Orca chat session over orchestration mail, passing the body via stdin. */
+const UNSUPPORTED_AGENT_SEND_RE = /\bunknown (?:sub)?command\b|\bunrecognized (?:sub)?command\b|\bnot a known command\b/i;
+
+const isUnsupportedAgentSend = (error: unknown): boolean =>
+  error instanceof OrcaError
+  && (error.code === 'unknown_command' || error.code === 'invalid_argument' || error.code === 'cli_error')
+  && UNSUPPORTED_AGENT_SEND_RE.test(error.message);
+
+/**
+ * Sends a follow-up message to an Orca chat session. Uses `orca agent send` (Orca >= 1.4.290) so the message lands
+ * directly as a plain user turn without orchestration mail framing (which otherwise tells the agent to reply via
+ * `orca orchestration reply`). Falls back to `orca orchestration send --body-file -` on older Orca builds that
+ * don't have `agent send`.
+ */
 export const sendOrcaMessage = async (
   sessionId: string,
   message: string,
   bin = DEFAULT_ORCA_BIN,
   options?: OrcaCallOptions,
 ): Promise<void> => {
+  const target = qualifiedSessionId(sessionArgument(sessionId));
+  try {
+    await runOrca(
+      bin,
+      [
+        'agent', 'send',
+        '--id', target,
+        // `=` keeps a follow-up starting with `-` (bullets, diffs, frontmatter) from parsing as another flag.
+        `--text=${message}`,
+      ],
+      options,
+    );
+    return;
+  } catch (error) {
+    if (!isUnsupportedAgentSend(error)) throw error;
+  }
   await runOrca(
     bin,
     [
       'orchestration', 'send',
       '--from', 'serra',
-      '--to', qualifiedSessionId(sessionArgument(sessionId)),
+      '--to', target,
       '--subject', 'Follow-up',
       '--body-file', '-',
     ],

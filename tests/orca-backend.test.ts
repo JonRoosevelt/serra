@@ -195,6 +195,15 @@ const createFakeOrcaCli = () => {
         })),
       });
     }
+    if (sub === 'agent' && action === 'send') {
+      const id = (argAfter(args, '--id') ?? '').replace(/^orca_session_id:/, '');
+      const session = sessions.get(id);
+      if (!session) return errJson('agent_unknown', `No agent ${id} on this Orca.`);
+      session.entries.push({ kind: 'message', role: 'user', text: argAfter(args, '--text') ?? '' });
+      session.state = 'working';
+      session.readState = 'working';
+      return okJson({ requestId: 'req-send-1', accepted: true });
+    }
     if (sub === 'orchestration' && action === 'send') {
       const to = (argAfter(args, '--to') ?? '').replace(/^orca_session_id:/, '');
       const session = sessions.get(to);

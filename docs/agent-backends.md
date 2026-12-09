@@ -23,7 +23,7 @@ or leave it empty for the agent's own default. The choice applies to the next jo
 - **Setup:** pick **Orca** in **Settings › Worker › Agent**, with an inner **Agent** (live installed agents populate when Orca is running), optional **Model**, and optional **Effort** (`--effort` requires a model). In `agent-backend.json`, set `"backend": "orca"` and `"orca": { "agent", "model", "effort", "bin", "environment" }` (all `orca` fields are optional; `bin` and `environment` are file-only).
 - **Persistence:** runs live out-of-process in Orca and persist across Serra restarts.
 - **Worktrees and files:** worktrees live in `~/orca/workspaces/`. **Jobs › Clean up** only removes T3's; Orca manages its own. For Orca runs, images and files saved in `~/orca/workspaces/` can be shared back to Slack and **Jobs › Chat**.
-- **Transcripts and follow-ups:** Orca runs have no web link; **Jobs › Chat** shows the transcript. Follow-ups queue via `orca orchestration send` while a turn runs, and waiting or blocked prompts notify in chat so you can answer in Orca.
+- **Transcripts and follow-ups:** Orca runs have no web link; **Jobs › Chat** shows the transcript. Follow-ups queue via `orca agent send` (falling back to `orca orchestration send` on older Orca builds) while a turn runs, and waiting or blocked prompts notify in chat so you can answer in Orca.
 - **Meetings and weekly review:** these still run on T3, since Orca's CLI doesn't expose read-only mode or raw tool results yet.
 - **Rollback safety:** an older bot build ignores `"orca"` in `agent-backend.json` and falls back to T3 safely.
 

@@ -1,6 +1,6 @@
 // Orca behind Serra's agent interface (src/agent/backend.ts). Wraps Serra's Orca CLI client (src/orca.ts):
 // - worktree runs use `orca worktree create --surface chat`; folder runs register the folder and call `orca agent launch`;
-// - follow-ups go through `orca orchestration send --body-file -` on stdin;
+// - follow-ups go through `orca agent send` (plain chat turn, falling back to `orca orchestration send` on older Orca builds);
 // - state and history come from `orca agent show` and `orca agent read`, with deterministic per-turn run IDs so
 //   `pollUntilSettled` and `src/lifecycle.ts` follow multi-turn chats reliably even when history is window-limited.
 import { createHash } from 'node:crypto';
