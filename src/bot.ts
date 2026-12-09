@@ -191,7 +191,10 @@ export const createBot = ({
   };
 
   /** Paths a reply may name. Inside these, a local path is shown from the repository root. */
-  const pathRoots = { repos: [config.project, ...config.repositories.map((repo) => repo.path)], worktrees: [join(homedir(), '.t3/worktrees'), join(homedir(), '.serra/worktrees'), orcaWorktreesDir()] };
+  const basePathRoots = { repos: [config.project, ...config.repositories.map((repo) => repo.path)], worktrees: [join(homedir(), '.t3/worktrees'), join(homedir(), '.serra/worktrees')] };
+  const isOrcaJob = (job: Pick<Job, 'backend'>): boolean => job.backend === 'orca' || (job.backend?.startsWith('orca:') ?? false);
+  const pathRootsFor = (job: Pick<Job, 'backend'>) =>
+    isOrcaJob(job) ? { repos: basePathRoots.repos, worktrees: [...basePathRoots.worktrees, orcaWorktreesDir()] } : basePathRoots;
 
   /** A person's name as the chat shows it, safe to use as a speaker label. */
   const displayName = async (user: PersonId): Promise<string> => speakerName(await chat.displayName(user));
@@ -618,9 +621,9 @@ export const createBot = ({
       }
       if (before && before.revoked.length > 0) replaced = { kind: 'withheld' };
       else {
-        const shared = await share(review.reply, uploadFor(job));
+        const shared = await share(review.reply, uploadFor(job), isOrcaJob(job) ? [orcaWorktreesDir()] : []);
         uploaded = shared !== review.reply;
-        markdown = localLinksToText(shared, pathRoots).trim() || (agentOf(job).key === 't3' ? '(No reply text. Check the T3 thread.)' : '(No reply text. Check the transcript in Serra › Jobs.)');
+        markdown = localLinksToText(shared, pathRootsFor(job)).trim() || (agentOf(job).key === 't3' ? '(No reply text. Check the T3 thread.)' : '(No reply text. Check the transcript in Serra › Jobs.)');
       }
     }
     // The owner is pinged for a new blocker, and cc'd once so they follow a thread someone else started. Not on every reply.
@@ -715,7 +718,7 @@ export const createBot = ({
     if (!run || now() - Date.parse(run.at) < PROGRESS_AFTER_MS || !next.waits) return;
     const note = latestNote(runId, messages);
     if (!note) return;
-    const text = `⏳ Still on it: ${oneParagraph(localLinksToText(note, pathRoots))}`;
+    const text = `⏳ Still on it: ${oneParagraph(localLinksToText(note, pathRootsFor(job)))}`;
     if (run.progress?.text === text) return;
     // A progress note is the worker's own words: none from a thread whose knowledge was taken back, checked by
     // `deliver` right before it goes out.
@@ -1086,11 +1089,6 @@ export const createBot = ({
         // Nothing runs and every run is posted: a progress line or a seen run left from earlier is over too.
         await clearProgress(key, saved);
         await finishLoading(key, saved);
-        // A finished job files its Orca worktree away on Orca's board; T3 and ACP have nothing to settle here.
-        if ((saved.backend === 'orca' || saved.backend?.startsWith('orca:')) && saved.phase.state !== 'idle') {
-          await agentOf(saved).settle(saved.threadId)
-            .catch((error: unknown) => logger.warn(`Couldn't mark Orca session ${saved.threadId} completed: ${errorMessage(error)}`));
-        }
         updateJob(key, () => ({ phase: settle() }));
         return;
     }
@@ -1376,10 +1374,6 @@ export const createBot = ({
     if (cardOf(saved)) await clearQuestion(key, getJob(key) ?? saved);
     const cleared = await clearEyes(saved);
     await finishLoading(key, saved);
-    if ((saved.backend === 'orca' || saved.backend?.startsWith('orca:')) && followed(saved.phase)) {
-      await agentOf(saved).settle(saved.threadId)
-        .catch((error: unknown) => logger.warn(`Couldn't mark Orca session ${saved.threadId} completed: ${errorMessage(error)}`));
-    }
     updateJob(key, (latest) => ({ ...withoutReactions(latest, cleared), phase: settle() }));
     logger.info(`${key} was saved as running, but its ${saved.backend ?? 't3'} thread ${saved.threadId} isn't: cleared it.`);
     events('job_reconciled', { key, t3ThreadId: saved.threadId, unposted });

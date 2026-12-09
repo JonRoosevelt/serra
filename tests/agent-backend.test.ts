@@ -1100,24 +1100,30 @@ test('Orca backend config: readAgentBackend, writeAgentBackend, configError, and
   assert.deepEqual(readAgentBackend(dir).orca, { agent: 'cursor' });
 });
 
-test('orcaView resolves Orca binary from custom bin, ORCA_BIN, PATH, or default bundle path and surfaces configured fields', (t) => {
+test('orcaView resolves verified Orca binary on macOS, rejects non-Orca binaries, and reports unsupported off macOS', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'serra-orca-view-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const binDir = join(dir, 'bin');
+  const fakeDir = join(dir, 'fake-bin');
   const emptyDir = join(dir, 'empty');
   mkdirSync(binDir);
+  mkdirSync(fakeDir);
   mkdirSync(emptyDir);
   const pathOrca = join(binDir, 'orca');
+  const fakeOrca = join(fakeDir, 'orca');
   const customOrca = join(dir, 'custom-orca');
   const bundleOrca = join(dir, 'bundle-orca');
   const missingDefault = join(dir, 'missing-bundle');
-  writeFileSync(pathOrca, '#!/bin/sh\n', { mode: 0o755 });
-  writeFileSync(customOrca, '#!/bin/sh\n', { mode: 0o755 });
-  writeFileSync(bundleOrca, '#!/bin/sh\n', { mode: 0o755 });
+  const realOrcaScript = '#!/bin/sh\nprintf \'{"ok":true,"result":{"app":{"running":false},"runtime":{"reachable":false,"state":"stopped"}}}\\n\'\n';
+  writeFileSync(pathOrca, realOrcaScript, { mode: 0o755 });
+  writeFileSync(fakeOrca, '#!/bin/sh\necho "not orca"\nexit 1\n', { mode: 0o755 });
+  writeFileSync(customOrca, realOrcaScript, { mode: 0o755 });
+  writeFileSync(bundleOrca, realOrcaScript, { mode: 0o755 });
 
   const unconfigured = readAgentBackend(dir);
-  const notInstalled: OrcaView = orcaView(unconfigured, emptyDir, { env: {}, defaultBin: missingDefault });
+  const notInstalled: OrcaView = await orcaView(unconfigured, emptyDir, { env: {}, defaultBin: missingDefault, platform: 'darwin' });
   assert.deepEqual(notInstalled, {
+    supported: true,
     installed: false,
     bin: null,
     agent: null,
@@ -1126,16 +1132,24 @@ test('orcaView resolves Orca binary from custom bin, ORCA_BIN, PATH, or default 
     environment: null,
   });
 
-  // Found on PATH, or via default bundle path when not on PATH.
-  assert.equal(orcaView(unconfigured, binDir, { env: {}, defaultBin: missingDefault }).bin, pathOrca);
-  assert.equal(orcaView(unconfigured, emptyDir, { env: {}, defaultBin: bundleOrca }).bin, bundleOrca);
+  // Non-macOS reports supported: false and installed: false even with an executable `orca` on PATH.
+  const onLinux = await orcaView(unconfigured, binDir, { env: {}, defaultBin: bundleOrca, platform: 'linux' });
+  assert.equal(onLinux.supported, false);
+  assert.equal(onLinux.installed, false);
+  assert.equal(onLinux.bin, null);
+
+  // Found on PATH, or via default bundle path (bundle preferred over PATH; non-Orca binaries rejected).
+  assert.equal((await orcaView(unconfigured, fakeDir, { env: {}, defaultBin: missingDefault, platform: 'darwin' })).installed, false);
+  assert.equal((await orcaView(unconfigured, binDir, { env: {}, defaultBin: missingDefault, platform: 'darwin' })).bin, pathOrca);
+  assert.equal((await orcaView(unconfigured, binDir, { env: {}, defaultBin: bundleOrca, platform: 'darwin' })).bin, bundleOrca);
 
   // Configured fields and custom `bin` take precedence; a missing custom `bin` reports installed: false.
   const withCustom = writeAgentBackend(dir, {
     backend: 'orca',
     orca: { agent: 'cursor', model: 'gpt-5', effort: 'medium', bin: customOrca, environment: 'studio' },
   });
-  assert.deepEqual(orcaView(withCustom, binDir, { env: {}, defaultBin: bundleOrca }), {
+  assert.deepEqual(await orcaView(withCustom, binDir, { env: {}, defaultBin: bundleOrca, platform: 'darwin' }), {
+    supported: true,
     installed: true,
     bin: customOrca,
     agent: 'cursor',
@@ -1148,7 +1162,7 @@ test('orcaView resolves Orca binary from custom bin, ORCA_BIN, PATH, or default 
     backend: 'orca',
     orca: { bin: join(dir, 'does-not-exist') },
   });
-  const missingCustomView = orcaView(withMissingCustom, binDir, { env: {}, defaultBin: bundleOrca });
+  const missingCustomView = await orcaView(withMissingCustom, binDir, { env: {}, defaultBin: bundleOrca, platform: 'darwin' });
   assert.equal(missingCustomView.installed, false);
   assert.equal(missingCustomView.bin, null);
 });
@@ -1269,8 +1283,24 @@ test('chosenBackend falls back to T3 when backend is orca, and older-release gua
   );
   assert.deepEqual(rollbackPauses(dir, oldRelease), ['Jobs on Orca won’t run until the bot is updated again.']);
 
+  // Even after switching back to T3, saved Orca jobs in state.json still trigger a rollback warning.
+  writeAgentBackend(dir, { backend: 't3' });
+  writeFileSync(join(dir, 'state.json'), JSON.stringify({
+    'C0123456789:100.001': {
+      threadId: 'orca-sess-1',
+      channel: 'C0123456789',
+      threadTs: '100.001',
+      requester: 'U0123456789',
+      createdAt: '2026-12-04T18:00:00.000Z',
+      lastPostedRunId: null,
+      backend: 'orca:claude',
+    },
+  }));
+  assert.deepEqual(rollbackPauses(dir, oldRelease), ['Saved Orca threads can’t be followed until the bot is updated again.']);
+
   // Once src/agent/orca.ts is present in the release, both pass cleanly.
   writeFileSync(join(oldRelease, 'src/agent/orca.ts'), '');
+  writeAgentBackend(dir, { backend: 'orca', orca: { agent: 'claude', model: 'sonnet' } });
   assert.doesNotThrow(() => needsNewerBot(dir, 'orca'));
   assert.deepEqual(rollbackPauses(dir, oldRelease), []);
 });

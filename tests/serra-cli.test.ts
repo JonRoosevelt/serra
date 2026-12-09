@@ -349,9 +349,9 @@ test('agent list and set: T3, Orca, or an installed agent; an unknown one is a u
   const missingSet = await noOrca.run(['agent', 'set', 'orca', '--json']);
   assert.equal(missingSet.code, EXIT.needsUser);
 
-  // Install `orca` on binDir and configure Orca with --agent, --model, --effort.
+  // Install verified `orca` on binDir and configure Orca with --agent, --model, --effort.
   const orcaBin = join(binDir, 'orca');
-  writeFileSync(orcaBin, '#!/bin/sh\n', { mode: 0o755 });
+  writeFileSync(orcaBin, '#!/bin/sh\nprintf \'{"ok":true,"result":{"app":{"running":false},"runtime":{"reachable":false,"state":"stopped"}}}\\n\'\n', { mode: 0o755 });
   const w = world(t, [['friday', 'Friday']], { binDir, orcaDefaultBin: missingOrca });
   const setOrca = await w.run(['agent', 'set', 'orca', '--agent', 'claude', '--model', 'claude-sonnet-4-5', '--effort', 'high', '--json']);
   assert.equal(setOrca.code, EXIT.ok, setOrca.err);

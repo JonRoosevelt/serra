@@ -29,7 +29,13 @@ export const tasksHandlers = (context: CoreContext, deps: TaskDeps = {}, daemon:
     const settings = readAgentBackend(profileDir);
     if (settings.backend !== 'orca' || deps.agent) return deps;
     const path = await (deps.searchPath ?? toolSearchPath)();
-    const bin = orcaView(settings, path).bin;
+    const view = await orcaView(settings, path, {
+      ...(deps.orcaDefaultBin !== undefined ? { env: {}, defaultBin: deps.orcaDefaultBin } : {}),
+      ...(deps.orcaExec ? { exec: deps.orcaExec } : {}),
+      ...(deps.platform !== undefined ? { platform: deps.platform } : {}),
+    });
+    if (!view.supported) throw new Error('Orca is only supported on macOS today.');
+    const bin = view.bin;
     if (!bin) throw new Error("Serra can't find Orca's `orca` command. Install Orca and try again.");
     return {
       ...deps,

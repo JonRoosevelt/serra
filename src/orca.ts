@@ -35,7 +35,22 @@ const ORCA_MAIL_SUBJECT = /^Subject:\s.*$/i;
 const ORCA_MAIL_REPLY_HINT = /^\[Reply:\s*orca orchestration reply\b.*\]$/i;
 const ORCA_MAIL_FOOTER = /^─{3,}\s*$/;
 const ORCA_MAIL_REPLY_FOOTER = /^─{2,}\s*Reply with:\s*orca orchestration reply\b.*─{2,}\s*$/i;
+const ORCA_MAIL_REPLY_ID = /\borca orchestration reply\b[^\n]*?(?:--id|--to)\s+([A-Za-z0-9._:-]+)/i;
 const isMailFooter = (line: string): boolean => ORCA_MAIL_FOOTER.test(line) || ORCA_MAIL_REPLY_FOOTER.test(line);
+
+/** Timeout for verifying that a candidate `orca` executable really is Orca via `orca status --json`. */
+const ORCA_VERIFY_TIMEOUT_MS = 3_000;
+
+export interface FindOrcaOptions {
+  /** Environment used to read `ORCA_BIN` (defaults to `process.env`). */
+  env?: NodeJS.ProcessEnv;
+  /** Default macOS app-bundle binary path (defaults to `DEFAULT_ORCA_BIN`). */
+  defaultBin?: string;
+  /** Host platform (defaults to `process.platform`). Discovery runs only on `darwin`. */
+  platform?: NodeJS.Platform;
+  /** Injectable runner for verifying candidates in tests; bypasses the in-process probe cache. */
+  exec?: OrcaRunner;
+}
 
 /** Runs an Orca CLI command and resolves with its stdout. Rejects on non-zero exit or spawn failure. */
 export type OrcaRunner = (cmd: string, args: string[], options?: { input?: string; timeoutMs?: number }) => Promise<string>;
@@ -52,11 +67,14 @@ export interface OrcaCallOptions {
 /** A structured failure from the Orca CLI, carrying its error `code` and a plain-sentence `message`. */
 export class OrcaError extends Error {
   readonly code: string;
+  /** True when the error came from a parsed Orca `{ ok: false, error: { ... } }` JSON envelope. */
+  readonly fromEnvelope: boolean;
 
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, fromEnvelope = false) {
     super(message);
     this.name = 'OrcaError';
     this.code = code;
+    this.fromEnvelope = fromEnvelope;
   }
 }
 
@@ -162,34 +180,109 @@ const isExecutableFile = (file: string): boolean => {
   }
 };
 
-const findOnPath = (command: string, path: string): string | null => {
-  if (!command || command.includes('/')) return null;
+const findAllOnPath = (command: string, path: string): string[] => {
+  if (!command || command.includes('/')) return [];
+  const found: string[] = [];
   for (const folder of path.split(delimiter)) {
     // A relative entry would resolve against Serra's folder here and against the project's when spawned.
     if (!folder || !isAbsolute(folder)) continue;
     const candidate = join(folder, command);
-    if (isExecutableFile(candidate)) return candidate;
+    if (isExecutableFile(candidate)) found.push(candidate);
   }
-  return null;
+  return found;
 };
 
 /**
- * Resolves the `orca` binary: checks `ORCA_BIN` in `env`, then `orca` on `path`, then the default macOS app bundle
- * path (`DEFAULT_ORCA_BIN`). Returns null when no executable is found.
+ * Candidate `orca` executables on macOS, ordered `ORCA_BIN`, then the app bundle (`defaultBin`), then every `orca`
+ * on `path` (deduplicated by realpath). Empty on non-macOS hosts so Linux's GNOME screen reader (`/usr/bin/orca`)
+ * is never treated as Orca.
  */
-export const findOrca = (path: string, env: NodeJS.ProcessEnv = process.env, defaultBin = DEFAULT_ORCA_BIN): string | null => {
+export const orcaBinCandidates = (
+  path: string,
+  { env = process.env, defaultBin = DEFAULT_ORCA_BIN, platform = process.platform }: Omit<FindOrcaOptions, 'exec'> = {},
+): string[] => {
+  if (platform !== 'darwin') return [];
+  const raw: string[] = [];
   const configured = env.ORCA_BIN?.trim();
   if (configured) {
     if (isAbsolute(configured)) {
-      if (isExecutableFile(configured)) return configured;
+      if (isExecutableFile(configured)) raw.push(configured);
     } else {
-      const resolved = findOnPath(configured, path);
-      if (resolved) return resolved;
+      raw.push(...findAllOnPath(configured, path));
     }
   }
-  const onPath = findOnPath('orca', path);
-  if (onPath) return onPath;
-  return defaultBin && isExecutableFile(defaultBin) ? defaultBin : null;
+  if (defaultBin && isExecutableFile(defaultBin)) raw.push(defaultBin);
+  raw.push(...findAllOnPath('orca', path));
+
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const candidate of raw) {
+    const key = safeRealpath(candidate);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(candidate);
+  }
+  return unique;
+};
+
+const verifiedBinCache = new Map<string, { mtimeMs: number; size: number; ok: boolean }>();
+
+/**
+ * Confirms that `bin` really is Orca's CLI by running `orca status --json` and validating the structured reply.
+ * Rejects unrelated `orca` executables (such as Plotly's CLI or GNOME Orca). Real binary probes are cached by
+ * `(realpath, mtimeMs, size)` except on timeout so transient slowness doesn't poison later checks.
+ */
+export const isOrcaBinary = async (
+  bin: string,
+  options?: { exec?: OrcaRunner; timeoutMs?: number },
+): Promise<boolean> => {
+  const useCache = !options?.exec;
+  let cacheKey: string | null = null;
+  let stat: { mtimeMs: number; size: number } | null = null;
+  if (useCache) {
+    try {
+      const real = safeRealpath(bin);
+      const info = statSync(real);
+      if (!info.isFile()) return false;
+      cacheKey = real;
+      stat = { mtimeMs: info.mtimeMs, size: info.size };
+      const hit = verifiedBinCache.get(cacheKey);
+      if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit.ok;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    await orcaStatus(bin, {
+      timeoutMs: options?.timeoutMs ?? ORCA_VERIFY_TIMEOUT_MS,
+      ...(options?.exec ? { exec: options.exec } : {}),
+    });
+    if (cacheKey && stat) verifiedBinCache.set(cacheKey, { ...stat, ok: true });
+    return true;
+  } catch (error) {
+    if (error instanceof OrcaError && error.code === 'runtime_unavailable' && error.fromEnvelope) {
+      if (cacheKey && stat) verifiedBinCache.set(cacheKey, { ...stat, ok: true });
+      return true;
+    }
+    if (cacheKey && stat && !(error instanceof OrcaError && error.code === 'timeout')) {
+      verifiedBinCache.set(cacheKey, { ...stat, ok: false });
+    }
+    return false;
+  }
+};
+
+/**
+ * Resolves a verified `orca` binary on macOS: checks `ORCA_BIN`, then the app bundle (`DEFAULT_ORCA_BIN`), then
+ * `orca` on `path`, treating a candidate as Orca only after `orca status --json` returns the expected reply.
+ * Returns null on non-macOS platforms or when no verified Orca CLI is found.
+ */
+export const findOrca = async (path: string, options: FindOrcaOptions = {}): Promise<string | null> => {
+  for (const candidate of orcaBinCandidates(path, options)) {
+    if (await isOrcaBinary(candidate, options.exec ? { exec: options.exec } : undefined)) {
+      return candidate;
+    }
+  }
+  return null;
 };
 
 const rawSessionId = (id: string): string => (id.startsWith(ORCA_SESSION_PREFIX) ? id.slice(ORCA_SESSION_PREFIX.length) : id);
@@ -244,9 +337,9 @@ const orcaErrorFromEnvelope = (err: unknown): OrcaError => {
   const code = isRecord(err) && typeof err.code === 'string' && err.code.trim() ? err.code.trim() : 'unknown';
   const rawMessage = isRecord(err) && typeof err.message === 'string' ? err.message.trim() : '';
   if (code === 'runtime_unavailable' || NOT_RUNNING_RE.test(rawMessage)) {
-    return new OrcaError('runtime_unavailable', "Orca isn't running. Open Orca and try again.");
+    return new OrcaError('runtime_unavailable', "Orca isn't running. Open Orca and try again.", true);
   }
-  return new OrcaError(code, rawMessage || `Orca returned an error (${code}).`);
+  return new OrcaError(code, rawMessage || `Orca returned an error (${code}).`, true);
 };
 
 /** The default runner: the Orca CLI gets the allowlisted environment, never the daemon's tokens. */
@@ -451,7 +544,7 @@ export const startOrcaWorktree = async (
     await renameOrcaChatBestEffort(sessionId, input.title, bin, options);
     return { sessionId, worktreeId };
   } catch (error) {
-    const recovered = await recoverTimedOutStart(error, { slug, ...(input.title ? { title: input.title } : {}), since }, bin, options);
+    const recovered = await recoverTimedOutStart(error, { kind: 'worktree', repoId, agent: input.agent, slug, since }, bin, options);
     if (!recovered) throw error;
     await renameOrcaChatBestEffort(recovered.sessionId, input.title, bin, options);
     return recovered;
@@ -464,7 +557,7 @@ export const startOrcaFolder = async (
   bin = DEFAULT_ORCA_BIN,
   options?: OrcaCallOptions,
 ): Promise<string> => {
-  await ensureOrcaRepo(input.path, 'folder', bin, options);
+  const repoId = await ensureOrcaRepo(input.path, 'folder', bin, options);
   const args = [
     'agent', 'launch',
     '--agent', flagValue('Orca agent', input.agent),
@@ -484,7 +577,12 @@ export const startOrcaFolder = async (
     await renameOrcaChatBestEffort(sessionId, input.title, bin, options);
     return sessionId;
   } catch (error) {
-    const recovered = await recoverTimedOutStart(error, { slug: basename(input.path), ...(input.title ? { title: input.title } : {}), since }, bin, options);
+    const recovered = await recoverTimedOutStart(
+      error,
+      { kind: 'folder', repoId, agent: input.agent, folderPath: input.path, slug: basename(input.path), since },
+      bin,
+      options,
+    );
     if (!recovered) throw error;
     await renameOrcaChatBestEffort(recovered.sessionId, input.title, bin, options);
     return recovered.sessionId;
@@ -588,14 +686,18 @@ export const listOrcaAgents = async (
   return agents;
 };
 
+type RecoveryTarget =
+  | { kind: 'worktree'; repoId: string; agent: string; slug: string; since: number }
+  | { kind: 'folder'; repoId: string; agent: string; folderPath: string; slug: string; since: number };
+
 /**
- * After a create/launch timeout, Orca may still have started the worktree and agent. Find the session it made so the
- * job can adopt it instead of failing and leaving it orphaned. Returns null for any other error; when the timeout
- * still has no matching session, throws `start_timeout` so the job fails with a sentence that says what to check.
+ * After a create/launch timeout, Orca may still have started the worktree and agent. Find the unique session it made
+ * so the job can adopt it instead of failing and leaving it orphaned. Refuses entries without a recent timestamp or
+ * ambiguous multi-match candidates rather than adopting another job's session.
  */
 const recoverTimedOutStart = async (
   error: unknown,
-  wanted: { slug: string; title?: string; since: number },
+  wanted: RecoveryTarget,
   bin: string,
   options?: OrcaCallOptions,
 ): Promise<OrcaWorktreeStartResult | null> => {
@@ -606,19 +708,37 @@ const recoverTimedOutStart = async (
   } catch {
     return null;
   }
-  const at = (entry: OrcaAgentSummary): number => (entry.updatedAt === null ? 0 : Date.parse(entry.updatedAt));
-  const from = wanted.since - 60_000;
-  const newest = agents
-    .filter((entry) =>
-      (entry.workspace === wanted.slug
-        || (wanted.title !== undefined && entry.title === wanted.title)
-        || (entry.worktreeId !== null && entry.worktreeId.endsWith(`/${wanted.slug}`)))
-      && (entry.updatedAt === null || at(entry) >= from))
-    .sort((a, b) => at(b) - at(a))[0];
-  if (!newest) {
-    throw new OrcaError('start_timeout', "Orca didn't confirm the worktree launch in time. Check Orca for a worktree that may have started; the job wasn't saved.");
+  const from = wanted.since - 5_000;
+  const canonicalFolder = wanted.kind === 'folder' ? safeRealpath(wanted.folderPath) : null;
+  const matches = agents.filter((entry) => {
+    if (entry.updatedAt === null) return false;
+    const ts = Date.parse(entry.updatedAt);
+    if (Number.isNaN(ts) || ts < from) return false;
+    if (entry.agent && entry.agent !== wanted.agent) return false;
+    if (wanted.kind === 'worktree') {
+      const repoMatches = entry.worktreeId !== null
+        ? entry.worktreeId.startsWith(`${wanted.repoId}::`)
+        : entry.repo === null || entry.repo === wanted.repoId;
+      const worktreeMatches = entry.workspace === wanted.slug
+        || (entry.worktreeId !== null && entry.worktreeId.endsWith(`/${wanted.slug}`));
+      return repoMatches && worktreeMatches;
+    }
+    return entry.repo === wanted.repoId
+      || (entry.worktreeId !== null && entry.worktreeId.startsWith(`${wanted.repoId}::`))
+      || (entry.workspace !== null && (
+        entry.workspace === wanted.folderPath
+        || entry.workspace === wanted.slug
+        || (canonicalFolder !== null && safeRealpath(entry.workspace) === canonicalFolder)
+      ));
+  });
+  if (matches.length !== 1) {
+    const detail = matches.length > 1
+      ? "Orca didn't confirm the launch in time and multiple recent sessions match. Check Orca instead of guessing; the job wasn't saved."
+      : "Orca didn't confirm the worktree launch in time. Check Orca for a worktree that may have started; the job wasn't saved.";
+    throw new OrcaError('start_timeout', detail);
   }
-  return { sessionId: rawSessionId(newest.orcaSessionId), worktreeId: newest.worktreeId };
+  const only = matches[0]!;
+  return { sessionId: rawSessionId(only.orcaSessionId), worktreeId: only.worktreeId };
 };
 
 /** Sends a follow-up message to an Orca chat session over orchestration mail, passing the body via stdin. */
@@ -640,6 +760,36 @@ export const sendOrcaMessage = async (
     options,
     message,
   );
+};
+
+/**
+ * Extracts Orca's own orchestration message ID from a wrapped user transcript entry's reply hint/footer, or null when
+ * the entry isn't Orca mail or carries no reply ID. Gives Serra-sent follow-ups an Orca-generated unique turn anchor.
+ */
+export const extractOrcaMailId = (text: string): string | null => {
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const firstIdx = lines.findIndex((line) => line.trim() !== '');
+  if (firstIdx === -1) return null;
+  const firstLine = lines[firstIdx];
+  if (firstLine === undefined || !ORCA_MAIL_HEADER.test(firstLine.trim())) return null;
+
+  let endIdx = lines.length - 1;
+  while (endIdx > firstIdx && (lines[endIdx]?.trim() ?? '') === '') endIdx -= 1;
+  if (endIdx <= firstIdx) return null;
+
+  const tail = lines[endIdx]?.trim() ?? '';
+  if (ORCA_MAIL_REPLY_FOOTER.test(tail)) {
+    return tail.match(ORCA_MAIL_REPLY_ID)?.[1] ?? null;
+  }
+  if (ORCA_MAIL_FOOTER.test(tail)) {
+    endIdx -= 1;
+    while (endIdx > firstIdx && (lines[endIdx]?.trim() ?? '') === '') endIdx -= 1;
+  }
+  const hint = endIdx > firstIdx ? (lines[endIdx]?.trim() ?? '') : '';
+  if (ORCA_MAIL_REPLY_HINT.test(hint)) {
+    return hint.match(ORCA_MAIL_REPLY_ID)?.[1] ?? null;
+  }
+  return null;
 };
 
 /**

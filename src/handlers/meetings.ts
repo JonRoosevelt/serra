@@ -52,9 +52,10 @@ export interface MeetingsHandlerOptions {
   searchPath?: () => Promise<string>;
   /** The Keychain, secret reader and ACP backend eve's Check runs on (tests: fakes). */
   eve?: EveDeps;
-  /** Injectable Orca CLI runner and default app bundle path for deterministic tests. */
+  /** Injectable Orca CLI runner, default app bundle path, and platform for deterministic tests. */
   orcaExec?: OrcaRunner;
   orcaDefaultBin?: string;
+  platform?: NodeJS.Platform;
 }
 
 /** A command and its arguments as one line, each part quoted when it has anything but plain characters. */
@@ -71,7 +72,11 @@ export const meetingsHandlers = (context: CoreContext, options: MeetingsHandlerO
   const settings = () => ({ ...readMeetingSettings(context.profileDir()), notice: MEETING_NOTICE });
   /** The profile's agent changed: the switcher, Settings › Profiles and the menubar show it (eve's cloud mark). */
   const agentChanged = (): void => context.push?.('profiles', null);
-  const viewOptions = options.orcaDefaultBin !== undefined ? { env: {}, defaultBin: options.orcaDefaultBin } : undefined;
+  const viewOptions = {
+    ...(options.orcaDefaultBin !== undefined ? { env: {}, defaultBin: options.orcaDefaultBin } : {}),
+    ...(options.orcaExec ? { exec: options.orcaExec } : {}),
+    ...(options.platform !== undefined ? { platform: options.platform } : {}),
+  };
   const backendView = async (profileDir: string, path?: string): Promise<AgentBackendView> => {
     const current = readAgentBackend(profileDir);
     const resolvedPath = path ?? await searchPath();
@@ -80,7 +85,7 @@ export const meetingsHandlers = (context: CoreContext, options: MeetingsHandlerO
       agents: agentChoices(current, resolvedPath), models: current.models,
       configPath: agentBackendPath(profileDir), configError: agentBackendConfigError(profileDir),
       eve: eveView(current.eve),
-      orca: orcaView(current, resolvedPath, viewOptions),
+      orca: await orcaView(current, resolvedPath, viewOptions),
     };
   };
   return {
@@ -131,15 +136,17 @@ export const meetingsHandlers = (context: CoreContext, options: MeetingsHandlerO
         needsNewerBot(profileDir, 'orca');
         const path = await searchPath();
         const current = readAgentBackend(profileDir);
-        // The binary is file-only, like a custom ACP agent's environment: neither the window nor a paired gateway
-        // client may point Serra at an arbitrary executable. Omitting it keeps the one already saved.
+        // Both `bin` and `environment` are file-only, like a custom ACP agent's env: neither the window nor a paired
+        // gateway client may point Serra at an arbitrary executable or redirect briefs to another Orca server.
         const requestedOrca = choice.orca !== undefined && isRecord(choice.orca)
-          ? { ...choice.orca, bin: undefined }
+          ? { ...choice.orca, bin: undefined, environment: undefined }
           : choice.orca;
         const mergedOrca = choice.orca !== undefined ? normalizeOrcaChoice(current.orca, requestedOrca) : current.orca;
         const { orca: _prev, ...rest } = current;
         const prospective = mergedOrca ? { ...rest, orca: mergedOrca } : rest;
-        if (!orcaView(prospective, path, viewOptions).installed) throw new Error('Orca isn’t installed on this Mac.');
+        const checked = await orcaView(prospective, path, viewOptions);
+        if (!checked.supported) throw new Error('Orca is only supported on macOS today.');
+        if (!checked.installed) throw new Error('Orca isn’t installed on this Mac.');
         writeAgentBackend(profileDir, {
           backend: 'orca',
           ...(choice.orca !== undefined
@@ -169,7 +176,7 @@ export const meetingsHandlers = (context: CoreContext, options: MeetingsHandlerO
     },
     orcaStatus: async (): Promise<OrcaRuntimeStatus> => {
       const profileDir = context.profileDir();
-      const view = orcaView(readAgentBackend(profileDir), await searchPath(), viewOptions);
+      const view = await orcaView(readAgentBackend(profileDir), await searchPath(), viewOptions);
       if (!view.installed || !view.bin) {
         return { installed: false, running: false, reachable: false, version: null, agents: [] };
       }

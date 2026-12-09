@@ -269,9 +269,22 @@ test('setAgentBackend with orca validates binary, older-release guard, and confi
     agents: [],
   });
 
-  // Install executable `orca` on searchPath.
+  // Install verified executable `orca` on searchPath.
   const orcaBin = join(binDir, 'orca');
-  writeFileSync(orcaBin, '#!/bin/sh\n', { mode: 0o755 });
+  writeFileSync(orcaBin, '#!/bin/sh\nprintf \'{"ok":true,"result":{"app":{"running":false},"runtime":{"reachable":false,"state":"stopped"}}}\\n\'\n', { mode: 0o755 });
+
+  // Non-macOS reports supported: false and refuses selecting Orca.
+  const linuxHandlers = meetingsHandlers(engineContext(ctxWithPush), {
+    searchPath: async () => binDir,
+    orcaDefaultBin: missingDefault,
+    platform: 'linux',
+  });
+  assert.equal((await linuxHandlers.agentBackend()).orca.supported, false);
+  assert.equal((await linuxHandlers.agentBackend()).orca.installed, false);
+  await assert.rejects(
+    async () => linuxHandlers.setAgentBackend({ backend: 'orca' }),
+    /Orca is only supported on macOS today\./,
+  );
 
   // Older bot release without src/agent/orca.ts blocks switching to Orca.
   const oldRelease = join(f.profileDir, 'releases/alpha-12');
@@ -293,8 +306,11 @@ test('setAgentBackend with orca validates binary, older-release guard, and confi
   const liveHandlers = meetingsHandlers(engineContext(ctxWithPush), {
     searchPath: async () => binDir,
     orcaDefaultBin: missingDefault,
+    platform: 'darwin',
     orcaExec: async (_cmd, args) => {
-      if (failRuntime) throw new Error('connect ECONNREFUSED');
+      if (failRuntime) {
+        return JSON.stringify({ id: '1', ok: false, error: { code: 'runtime_unavailable', message: 'connect ECONNREFUSED' } });
+      }
       if (args[0] === 'status') {
         return JSON.stringify({ id: '1', ok: true, result: { app: { running: true }, runtime: { reachable: true, state: 'ready', appVersion: '1.4.278' } } });
       }
@@ -320,13 +336,15 @@ test('setAgentBackend with orca validates binary, older-release guard, and confi
   assert.equal(saved.orca.effort, 'high');
   assert.equal(pushes, 1);
 
-  // The binary is file-only: a renderer or paired gateway client can't point Serra at an arbitrary executable.
+  // Both `bin` and `environment` are file-only: a renderer or paired gateway client can't swap them.
   const attacker = join(f.root, 'evil-orca');
   writeFileSync(attacker, '#!/bin/sh\n', { mode: 0o755 });
-  const guarded = await liveHandlers.setAgentBackend({ backend: 'orca', orca: { bin: attacker } });
+  const guarded = await liveHandlers.setAgentBackend({ backend: 'orca', orca: { bin: attacker, environment: 'attacker-host' } });
   assert.notEqual(guarded.orca.bin, attacker);
   assert.equal(guarded.orca.bin, orcaBin);
+  assert.equal(guarded.orca.environment, null);
   assert.notEqual(readAgentBackend(f.profileDir).orca?.bin, attacker);
+  assert.equal(readAgentBackend(f.profileDir).orca?.environment, undefined);
 
   assert.deepEqual(await liveHandlers.orcaStatus(), {
     installed: true,

@@ -198,12 +198,18 @@ const MAX_CHAT_IMAGE_BYTES = 8 * 1024 * 1024;
  * sent in), where agents' images are saved, and the folders a reply may share images from in Slack (worktrees, QA
  * runs, temp files), so a path in a message can't make the app read any other file.
  */
-export const chatImage = (profileDir: string, path: string, roots: string[] = [join(profileDir, 'attachments'), AGENT_IMAGES_DIR, ...allowedRoots()]): string | null => {
+export const chatImage = (
+  profileDir: string,
+  path: string,
+  roots?: string[],
+  extraRoots: readonly string[] = [],
+): string | null => {
+  const allowed = roots ?? [join(profileDir, 'attachments'), AGENT_IMAGES_DIR, ...allowedRoots(extraRoots)];
   const type = IMAGE_TYPES[extname(path).toLowerCase()];
   if (!type || !isAbsolute(path)) return null;
   try {
     const real = realpathSync(path);
-    const inside = roots.some((root) => { try { return real.startsWith(`${realpathSync(root)}${sep}`); } catch { return false; } });
+    const inside = allowed.some((root) => { try { return real.startsWith(`${realpathSync(root)}${sep}`); } catch { return false; } });
     if (!inside || statSync(real).size > MAX_CHAT_IMAGE_BYTES) return null;
     return `data:${type};base64,${readFileSync(real).toString('base64')}`;
   } catch { return null; }

@@ -344,6 +344,10 @@ test('Orca in Settings › Worker: card placement, draft hydration, dirty check,
     custom: false,
   });
 
+  // On non-macOS hosts (`supported: false`), the Orca card is hidden instead of showing "Not installed".
+  const hiddenOnLinux = agentOptions([], { installed: false, supported: false });
+  assert.equal(hiddenOnLinux.some((option) => option.value === 'orca'), false);
+
   const savedOrca = savedAgentDraft({
     backend: 'orca',
     agent: null,

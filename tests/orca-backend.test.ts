@@ -427,6 +427,77 @@ test('turn ids stay stable across callers reading different counts and a sliding
   assert.equal(slid.thread.latestRunId, latest);
 });
 
+test('repeated identical exchanges get distinct turn IDs so replies are never dropped', async () => {
+  const fake = createFakeOrcaCli();
+  const backend = createOrcaBackend({ bin: '/Users/you/bin/orca', agent: 'claude', exec: fake.exec });
+  const threadId = await backend.start({
+    workspace: { kind: 'folder', path: '/Users/you/notes', name: 'Notes' },
+    title: 'Repeated exchange',
+    brief: 'Start',
+  });
+  const session = fake.sessions.get(threadId)!;
+  session.state = 'done';
+  session.readState = 'done';
+  session.entries = [
+    { kind: 'message', role: 'user', text: 'Start' },
+    { kind: 'message', role: 'assistant', text: 'Done.' },
+  ];
+  const r1 = await backend.read(threadId);
+  const id1 = r1.thread.latestRunId!;
+
+  // First "continue" -> "Done."
+  session.entries.push(
+    { kind: 'message', role: 'user', text: 'continue' },
+    { kind: 'message', role: 'assistant', text: 'Done.' },
+  );
+  const r2 = await backend.read(threadId);
+  const id2 = r2.thread.latestRunId!;
+  assert.notEqual(id2, id1);
+  assert.equal(step({ phase: IDLE, lastPostedRunId: id1 }, r2).do, 'post');
+
+  // Second identical "continue" -> "Done." must still get a brand-new runId and post!
+  session.entries.push(
+    { kind: 'message', role: 'user', text: 'continue' },
+    { kind: 'message', role: 'assistant', text: 'Done.' },
+  );
+  const r3 = await backend.read(threadId);
+  const id3 = r3.thread.latestRunId!;
+  assert.notEqual(id3, id2, 'second identical exchange must not collide with lastPostedRunId');
+  assert.notEqual(id3, id1);
+  assert.equal(step({ phase: IDLE, lastPostedRunId: id2 }, r3).do, 'post');
+
+  // Third identical "continue" -> "Done." also gets a fresh runId.
+  session.entries.push(
+    { kind: 'message', role: 'user', text: 'continue' },
+    { kind: 'message', role: 'assistant', text: 'Done.' },
+  );
+  const r4 = await backend.read(threadId);
+  const id4 = r4.thread.latestRunId!;
+  assert.notEqual(id4, id3);
+  assert.equal(step({ phase: IDLE, lastPostedRunId: id3 }, r4).do, 'post');
+
+  // Follow-ups carrying Orca mail message IDs stay distinct even when an earlier identical exchange scrolls out.
+  const mail = (msgId: string, body: string) =>
+    `──── From: SERRA (serra) ────\nSubject: Follow-up\n\n${body}\n[Reply: orca orchestration reply --id ${msgId}]\n────────────────────`;
+  session.entries = [
+    { kind: 'message', role: 'user', text: mail('msg-1', 'continue') },
+    { kind: 'message', role: 'assistant', text: 'Done.' },
+    { kind: 'message', role: 'user', text: mail('msg-2', 'continue') },
+    { kind: 'message', role: 'assistant', text: 'Done.' },
+  ];
+  const m2 = await backend.read(threadId);
+  // Evict msg-1 and append msg-3 with identical text: msg-3 must still differ from msg-2!
+  session.entries = [
+    { kind: 'message', role: 'user', text: mail('msg-2', 'continue') },
+    { kind: 'message', role: 'assistant', text: 'Done.' },
+    { kind: 'message', role: 'user', text: mail('msg-3', 'continue') },
+    { kind: 'message', role: 'assistant', text: 'Done.' },
+  ];
+  const m3 = await backend.read(threadId);
+  assert.notEqual(m3.thread.latestRunId, m2.thread.latestRunId);
+  assert.equal(step({ phase: IDLE, lastPostedRunId: m2.thread.latestRunId }, m3).do, 'post');
+});
+
 test('a user entry seen before Orca flips its state is running, not a settled empty turn; a dead one fails', async () => {
   const fake = createFakeOrcaCli();
   let clock = Date.now();
@@ -713,7 +784,7 @@ test('bot posts where: "orca" waiting notice and rewrites Orca worktree paths; a
   assert.match(String(cuFake.posts.at(-1)?.content), /Orca isn’t running\. Open Orca and this job will continue\./);
 });
 
-test('a following Orca job says once when Orca is down, again after it returns, and settles when the run ends', async (t: TestContext) => {
+test('a following Orca job says once when Orca is down, again after it returns, and leaves the worktree open for follow-ups', async (t: TestContext) => {
   const { config } = testProfile(t);
   const fake = createFakeOrcaCli();
   let down = false;
@@ -759,6 +830,5 @@ test('a following Orca job says once when Orca is down, again after it returns, 
   await bot.poll();
   await bot.poll();
   const setCall = fake.calls.find((call) => call.args[0] === 'worktree' && call.args[1] === 'set');
-  assert.ok(setCall?.args.includes('--workspace-status'));
-  assert.ok(setCall?.args.includes('completed'));
+  assert.equal(setCall, undefined, 'posting a turn must not mark the Orca worktree completed while the thread may continue');
 });

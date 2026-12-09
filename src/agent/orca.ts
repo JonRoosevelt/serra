@@ -8,6 +8,7 @@ import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   DEFAULT_ORCA_BIN,
+  extractOrcaMailId,
   installedOrcaAgents,
   listOrcaAgents,
   listOrcaRepos,
@@ -97,10 +98,11 @@ const hashTurnId = (seed: string): string => `turn-${createHash('sha256').update
 
 /**
  * Groups Orca's flat transcript into turns, one per user message (an assistant-only opening is a turn of its own).
- * Ids are content hashes, never positions: every caller reads the newest 100 entries, and a sliding window must not
- * rename a turn or a poll would re-post an old reply. A turn is seeded by the reply it follows plus its user text;
- * a repeated seed later in the window gets a suffix counted from the end, so the newest turn's id is fixed and
- * sliding the window forward never changes it.
+ * Ids are content hashes anchored to Orca's mail message ID when present (every Serra follow-up carries one in its
+ * reply hint/footer), or otherwise to the preceding assistant reply plus the user's text. Repeated seeds count up
+ * forward (`0, 1, 2, …`), so a repeated exchange (`Done.` → `continue` → `Done.` → `continue`) always gets a fresh
+ * `runId` instead of colliding with `lastPostedRunId`, while unrelated early turns scrolling off the 100-entry window
+ * never rename later turns.
  */
 const groupOrcaTurns = (entries: OrcaReadEntry[]): Turn[] => {
   const turns: Turn[] = [];
@@ -116,8 +118,9 @@ const groupOrcaTurns = (entries: OrcaReadEntry[]): Turn[] => {
 
   for (const entry of entries) {
     if (entry.kind === 'message' && entry.role === 'user') {
+      const mailId = extractOrcaMailId(entry.text);
       const text = stripOrcaMailEnvelope(entry.text);
-      const turn = open(`${lastAssistantText ?? ''}\0${text}`);
+      const turn = open(mailId ? `mail:${mailId}` : `${lastAssistantText ?? ''}\0${text}`);
       turn.messages.push({ role: 'user', runId: '', text });
       continue;
     }
@@ -132,10 +135,9 @@ const groupOrcaTurns = (entries: OrcaReadEntry[]): Turn[] => {
     turn.endedWithError = entry.text.trim() || 'Orca stopped with an error.';
   }
 
-  // Ids from the end: the newest occurrence of a seed keeps the bare hash, older ones count up. A duplicate that
-  // scrolls off the front of the window never changes a newer turn's id.
+  // Count forward so earlier turns keep their IDs and each repeated exchange gets a new one.
   const seen = new Map<string, number>();
-  for (let index = turns.length - 1; index >= 0; index -= 1) {
+  for (let index = 0; index < turns.length; index += 1) {
     const seed = seeds[index] ?? '';
     const count = seen.get(seed) ?? 0;
     seen.set(seed, count + 1);

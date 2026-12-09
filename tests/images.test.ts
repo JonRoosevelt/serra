@@ -4,6 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { allowedRoots, shareImages } from '../src/images.ts';
+import { orcaWorktreesDir } from '../src/orca.ts';
 import { slackUpload } from './fakes/chat.ts';
 import { createFakeSlack } from './fakes/slack.ts';
 
@@ -120,8 +121,9 @@ test('each upload is checked right before it goes out: once the check fails, not
   assert.doesNotMatch(shared, /report _\(attached above\)_/);
 });
 
-test('allows images and deliverables inside ~/orca/workspaces', async (t) => {
-  const fakeHome = realpathSync(mkdtempSync(join(tmpdir(), 'serra-orca-home-')));
+test('allows images and deliverables inside ~/orca/workspaces only when Orca roots are enabled', async (t) => {
+  // Place fakeHome under the real home (not /tmp, which is always an allowed root) so default shareImages rejects it.
+  const fakeHome = realpathSync(mkdtempSync(join(homedir(), '.serra-orca-home-test-')));
   t.after(() => rmSync(fakeHome, { recursive: true, force: true }));
   const prevHome = process.env.HOME;
   process.env.HOME = fakeHome;
@@ -132,15 +134,23 @@ test('allows images and deliverables inside ~/orca/workspaces', async (t) => {
 
   const workspace = join(fakeHome, 'orca', 'workspaces', 'wt-1');
   mkdirSync(workspace, { recursive: true });
-  assert.ok(allowedRoots().includes(join(fakeHome, 'orca', 'workspaces')));
-
   const png = join(workspace, 'diagram.png');
   const html = join(workspace, 'report.html');
   writeFileSync(png, 'png-bytes');
   writeFileSync(html, '<html>ok</html>');
 
+  // Non-Orca runs do not expose ~/orca/workspaces.
+  assert.equal(allowedRoots().includes(join(fakeHome, 'orca', 'workspaces')), false);
+  const blockedSlack = createFakeSlack();
+  const blocked = await shareImages(`![Diagram](${png})\n[Report](${html})`, slackUpload(blockedSlack.client, thread));
+  assert.match(blocked, /outside the folders the bot shares from/);
+  assert.deepEqual(blockedSlack.callsTo('filesUploadV2'), []);
+
+  // Orca runs pass orcaWorktreesDir() as an extra root, allowing images and deliverables inside it.
+  const orcaRoot = orcaWorktreesDir();
+  assert.ok(allowedRoots([orcaRoot]).includes(join(fakeHome, 'orca', 'workspaces')));
   const slack = createFakeSlack();
-  const shared = await shareImages(`![Diagram](${png})\n[Report](${html})`, slackUpload(slack.client, thread));
+  const shared = await shareImages(`![Diagram](${png})\n[Report](${html})`, slackUpload(slack.client, thread), [orcaRoot]);
   assert.equal(shared, '_(image attached above: Diagram)_\nReport _(attached above)_');
   assert.deepEqual(slack.callsTo('filesUploadV2').map((u) => u.file), [png, html]);
 });

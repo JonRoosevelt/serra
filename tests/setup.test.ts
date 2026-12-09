@@ -1003,17 +1003,28 @@ test('setup never makes a T3 profile on a Mac without T3: an ACP agent found sta
   assert.equal(JSON.parse(readFileSync(join(f.root, 'profiles', 'scout', 'agent-backend.json'), 'utf8')).agent, 'codex');
 });
 
-test('setup offers Orca when installed and writes { backend: "orca" } on create', async (t) => {
+test('setup offers Orca on macOS when verified and hides it on non-macOS', async (t) => {
   const f = fixture(t);
   const tools = join(f.root, 'tools');
   mkdirSync(tools);
-  script(join(tools, 'orca'), 'process.exit(0)');
+  script(join(tools, 'orca'), 'process.stdout.write(JSON.stringify({ ok: true, result: { app: { running: false }, runtime: { reachable: false, state: "stopped" } } }))');
+  const linuxSetup = setupHandlers(engineContext(context()), {
+    root: join(f.root, 'profiles'),
+    githubLogin: async () => 'alex',
+    gitName: async () => 'Alex',
+    searchPath: async () => tools,
+    home: join(f.root, 'home'),
+    platform: 'linux',
+  });
+  assert.deepEqual((await linuxSetup.defaults()).agents, []);
+
   const setup = setupHandlers(engineContext(context()), {
     root: join(f.root, 'profiles'),
     githubLogin: async () => 'alex',
     gitName: async () => 'Alex',
     searchPath: async () => tools,
     home: join(f.root, 'home'),
+    platform: 'darwin',
   });
   assert.deepEqual((await setup.defaults()).agents, [{ id: 'orca', name: 'Orca' }]);
   const { ownerSlackUserId: _unused, t3Bin: _t3, ...rest } = draft(f, join(f.root, 'profiles', 'orca-bot'));

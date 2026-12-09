@@ -4,7 +4,7 @@ import { orcaView, readAgentBackend } from '../agent/acp-agents.ts';
 import { createOrcaBackend } from '../agent/orca.ts';
 import { applyWorktreeCleanup, planWorktreeCleanup, profileT3Bin, runCommand, type Runner } from '../cleanup.ts';
 import { listJobs, t3ThreadLookup, type ThreadInfo, type ThreadLookup } from '../jobs.ts';
-import { orcaSearchPath, type OrcaCallOptions, type OrcaRunner } from '../orca.ts';
+import { orcaSearchPath, orcaWorktreesDir, type OrcaCallOptions, type OrcaRunner } from '../orca.ts';
 import { slackWorkspace } from '../secrets.ts';
 import { slackMentions, slackPlainText, type SlackNames } from '../slack-names.ts';
 import { readState } from '../state.ts';
@@ -152,6 +152,20 @@ export const jobsHandlers = (context: CoreContext, { run = runCommand, now = () 
     } catch { /* ignore unreadable tasks.json */ }
     return fallback ?? undefined;
   };
+  const hasOrcaRun = (profileDir: string): boolean => {
+    try {
+      if (Object.values(readState(join(profileDir, 'state.json')).jobs).some((job) => job.backend === 'orca' || job.backend?.startsWith('orca:'))) return true;
+    } catch { /* ignore unreadable state.json */ }
+    try {
+      if (readTasks(profileDir).some((task) => task.backend === 'orca' || task.backend?.startsWith('orca:'))) return true;
+    } catch { /* ignore unreadable tasks.json */ }
+    return false;
+  };
+  const resolveOrcaBin = async (settings: ReturnType<typeof readAgentBackend>): Promise<string | undefined> => {
+    const view = await orcaView(settings, orcaSearchPath(), orcaRun ? { exec: orcaRun } : undefined);
+    // Tests injecting `deps.run` often configure a non-existent placeholder `orca.bin` path (e.g. `/Users/you/bin/orca`).
+    return view.bin ?? (orcaRun ? settings.orca?.bin ?? undefined : undefined);
+  };
   const threads = new Map<string, { info: ThreadInfo; until: number }>();
   const namesFor = names ?? profileSlackNames(context, slackNames);
   return {
@@ -162,7 +176,7 @@ export const jobsHandlers = (context: CoreContext, { run = runCommand, now = () 
       // A profile.json that doesn't load still lists the jobs, just without T3 titles and links.
       const t3Bin = (() => { try { return profileT3Bin(profileDir); } catch { return undefined; } })();
       const settings = readAgentBackend(profileDir);
-      const orcaBin = orcaView(settings, orcaSearchPath()).bin ?? settings.orca?.bin ?? undefined;
+      const orcaBin = settings.backend === 'orca' || hasOrcaRun(profileDir) ? await resolveOrcaBin(settings) : undefined;
       const orcaOptions: OrcaCallOptions = {
         ...(settings.orca?.environment ? { environment: settings.orca.environment } : {}),
         ...(orcaRun ? { exec: orcaRun } : {}),
@@ -204,7 +218,7 @@ export const jobsHandlers = (context: CoreContext, { run = runCommand, now = () 
       const title = isRecord(value) && typeof value.title === 'string' ? value.title.slice(0, 300) : '';
       if (backend === 'orca') {
         const settings = readAgentBackend(profileDir);
-        const orcaBin = orcaView(settings, orcaSearchPath()).bin ?? settings.orca?.bin ?? undefined;
+        const orcaBin = await resolveOrcaBin(settings);
         const innerAgent = orcaInnerAgent(profileDir, threadId, settings.orca?.agent);
         const orca = createOrcaBackend({
           ...(orcaBin ? { bin: orcaBin } : {}),
@@ -216,7 +230,12 @@ export const jobsHandlers = (context: CoreContext, { run = runCommand, now = () 
       }
       return t3Chat(t3(), threadId, title);
     },
-    image: (path) => (typeof path === 'string' && path.length < 4096 ? chatImage(context.profileDir(), path) : null),
+    image: (path) => {
+      if (typeof path !== 'string' || path.length >= 4096) return null;
+      const profileDir = context.profileDir();
+      const extra = readAgentBackend(profileDir).backend === 'orca' || hasOrcaRun(profileDir) ? [orcaWorktreesDir()] : [];
+      return chatImage(profileDir, path, undefined, extra);
+    },
     reply: async (value, message) => {
       const { threadId, backend } = runOf(value);
       if (typeof message !== 'string' || !message.trim() || message.length > 8_000) throw new Error('Write a reply.');

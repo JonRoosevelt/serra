@@ -17,7 +17,7 @@ import {
 } from '../setup.ts';
 import { hasServiceHost } from '../service.ts';
 import { run } from '../t3.ts';
-import { DEFAULT_ORCA_BIN, findOrca } from '../orca.ts';
+import { DEFAULT_ORCA_BIN, findOrca, type OrcaRunner } from '../orca.ts';
 import { findT3, installedKnownAgents, writeAgentBackend } from '../agent/acp-agents.ts';
 import { toolSearchPath } from '../shell-path.ts';
 import type { Handlers, SetupAgent, SetupDetection } from '../api.ts';
@@ -52,8 +52,10 @@ export interface SetupDeps {
   searchPath?: () => Promise<string>;
   /** The home folder T3 Code installs into (tests: a temp folder). */
   home?: string;
-  /** Default Orca app bundle path override (tests: a temp path). */
+  /** Default Orca app bundle path, runner, and platform overrides (tests). */
   orcaDefaultBin?: string;
+  orcaExec?: OrcaRunner;
+  platform?: NodeJS.Platform;
 }
 
 const DRAFT_FIELDS = [
@@ -102,11 +104,12 @@ export const setupHandlers = (context: CoreContext, deps: SetupDeps = {}): Handl
   const agentsHere = async (): Promise<{ t3: string | null; agents: SetupAgent[] }> => {
     const path = await searchPath();
     const t3 = findT3(path, home);
-    const orca = findOrca(
-      path,
-      deps.home !== undefined || deps.orcaDefaultBin !== undefined ? {} : process.env,
-      deps.orcaDefaultBin ?? (deps.home ? join(home, 'Applications/Orca.app/Contents/Resources/bin/orca') : DEFAULT_ORCA_BIN),
-    );
+    const orca = await findOrca(path, {
+      env: deps.home !== undefined || deps.orcaDefaultBin !== undefined ? {} : process.env,
+      defaultBin: deps.orcaDefaultBin ?? (deps.home ? join(home, 'Applications/Orca.app/Contents/Resources/bin/orca') : DEFAULT_ORCA_BIN),
+      ...(deps.platform !== undefined ? { platform: deps.platform } : {}),
+      ...(deps.orcaExec ? { exec: deps.orcaExec } : {}),
+    });
     return {
       t3,
       agents: [

@@ -340,9 +340,11 @@ test('tasksHandlers starts tasks and interviews out-of-process via Orca when bac
       fetchBase: noFetch,
       now: () => NOW,
       searchPath: async () => binDir,
+      platform: 'darwin',
       orcaExec: async (_cmd, args) => {
         orcaCalls.push(args);
         const [sub, action] = args;
+        if (sub === 'status') return JSON.stringify({ id: '1', ok: true, result: { app: { running: true }, runtime: { reachable: true, state: 'ready', appVersion: '1.4.278' } } });
         if (sub === 'repo' && action === 'list') return JSON.stringify({ id: '1', ok: true, result: { repos: [{ id: 'repo-1', path: '/Users/you/project', displayName: 'project', kind: 'git' }] } });
         if (sub === 'worktree' && action === 'create') {
           seq += 1;

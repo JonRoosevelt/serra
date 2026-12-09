@@ -17,7 +17,7 @@ const command: Command = {
     // T3 and Orca add each thread's title and link. A broken profile still lists the jobs, just without them.
     const t3Bin = (() => { try { return profileT3Bin(profileDir); } catch { return undefined; } })();
     const settings = readAgentBackend(profileDir);
-    const orcaBin = orcaView(settings, orcaSearchPath()).bin ?? settings.orca?.bin ?? undefined;
+    const orcaBin = (await orcaView(settings, orcaSearchPath())).bin ?? undefined;
     const orcaOptions = settings.orca?.environment ? { environment: settings.orca.environment } : undefined;
     const listing = await listJobs(profileDir, {
       doneTodayOnly,

@@ -1330,8 +1330,8 @@ const runFirstRunChecks = async (window: BrowserWindow): Promise<string[]> => {
       await settle();
       return { value: box.textContent.trim(), options };
     })()`);
-    // Orca joins T3 and the ACP agents when this Mac has it (the app bundle counts, even with a fixture tools path).
-    const expectedAgents = ['t3', ...(findOrca(tools) ? ['orca'] : []), 'codex'];
+    // Orca joins T3 and the ACP agents on macOS when verified Orca is installed (Linux always skips Orca).
+    const expectedAgents = ['t3', ...(await findOrca(tools) ? ['orca'] : []), 'codex'];
     if (JSON.stringify(picked.options) !== JSON.stringify(expectedAgents)) failures.push(`first run ${chat}: the agent choice offers ${JSON.stringify(picked.options)}, not ${JSON.stringify(expectedAgents)}`);
     if (picked.value !== (agent === 'codex' ? 'Codex' : 'T3 Code')) failures.push(`first run ${chat}: the agent shows ${picked.value}`);
     const askedForId = await run<boolean>(`Boolean([...document.querySelectorAll('label')].find((l) => l.textContent.trim() === 'Slack member ID'))`);

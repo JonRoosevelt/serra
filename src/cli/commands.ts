@@ -478,7 +478,7 @@ const agentList: CommandSpec = {
     const current = agentSummary(view);
     const choices = [
       { id: 't3', name: 'T3 Code', installed: true, current: view.backend === 't3' },
-      { id: 'orca', name: 'Orca', installed: view.orca.installed, current: view.backend === 'orca' },
+      ...(view.orca.supported ? [{ id: 'orca', name: 'Orca', installed: view.orca.installed, current: view.backend === 'orca' }] : []),
       ...view.agents.filter((each) => !each.host).map((each) => ({ id: each.id, name: each.name, installed: each.installed, current: view.backend === 'acp' && view.agent === each.id })),
     ];
     return {
@@ -519,7 +519,8 @@ const agentSet: CommandSpec = {
     try {
       if (wanted === 't3') next = await handlers.meetings.setAgentBackend({ backend: 't3' });
       else if (wanted === 'orca') {
-        if (!view.orca.installed) throw new CliError('needs_user', 'Orca isn’t installed on this computer.', 'Install Orca, then run this again.');
+        if (!view.orca.supported) throw new CliError('needs_user', 'Orca is only supported on macOS today.', 'Pick t3 or another installed agent from `serra agent list`.');
+        if (!view.orca.installed) throw new CliError('needs_user', 'Orca isn’t installed on this Mac.', 'Install Orca, then run this again.');
         const hasOrcaFlags = typeof innerAgent === 'string' || typeof model === 'string' || typeof effort === 'string';
         const orca = hasOrcaFlags ? {
           ...(typeof innerAgent === 'string' ? { agent: innerAgent } : {}),
@@ -531,7 +532,7 @@ const agentSet: CommandSpec = {
         next = await handlers.meetings.setAgentBackend({ backend: 'orca', ...(orca ? { orca } : {}) });
       } else {
         const choice = view.agents.find((each) => each.id === wanted && !each.host);
-        if (!choice) throw new CliError('usage', 'No agent has that ID.', `Use t3 or one of: ${['orca', ...view.agents.filter((each) => !each.host).map((each) => each.id)].join(', ')}.`);
+        if (!choice) throw new CliError('usage', 'No agent has that ID.', `Use t3 or one of: ${[...(view.orca.supported ? ['orca'] : []), ...view.agents.filter((each) => !each.host).map((each) => each.id)].join(', ')}.`);
         if (!choice.installed) throw new CliError('needs_user', `${choice.name} isn’t installed on this computer.`, `Install it (${choice.command}), then run this again.`);
         next = await handlers.meetings.setAgentBackend({ backend: 'acp', agent: choice.id, ...(typeof model === 'string' ? { model } : {}) });
       }

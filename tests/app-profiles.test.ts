@@ -485,7 +485,21 @@ test('Add… › Profile supports Orca when installed and agentName formats Orca
     /Orca isn’t installed on this Mac/,
   );
 
-  writeFileSync(join(binDir, 'orca'), '#!/bin/sh\n', { mode: 0o755 });
+  writeFileSync(join(binDir, 'orca'), '#!/bin/sh\nprintf \'{"ok":true,"result":{"app":{"running":false},"runtime":{"reachable":false,"state":"stopped"}}}\\n\'\n', { mode: 0o755 });
+
+  // Non-macOS refuses creating an Orca profile even when an `orca` binary is on PATH.
+  const linuxProfiles = profilesHandlers(engineContext(ctx), {
+    root: f.root,
+    launchAgentsDir: f.agents,
+    searchPath: async () => binDir,
+    orcaDefaultBin: missingBundle,
+    platform: 'linux',
+  });
+  await assert.rejects(
+    async () => linuxProfiles.create({ draft, color: null, agent: 'orca' }),
+    /Orca is only supported on macOS today/,
+  );
+
   await withoutOrca.create({ draft, color: null, agent: 'orca' });
   const createdDir = join(f.root, 'orcabot');
   const listed = await withoutOrca.list();

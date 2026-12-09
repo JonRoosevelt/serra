@@ -123,8 +123,10 @@ export interface TaskDeps {
   showThread?: typeof showThread;
   /** The agent backend the task runs on. T3 (over `startThread`/`showThread`) when absent: Jobs reads tasks from T3. */
   agent?: AgentBackend;
-  /** Injectable Orca CLI runner and search PATH, for deterministic handler tests when `backend === 'orca'`. */
+  /** Injectable Orca CLI runner, default bundle, platform and search PATH, for deterministic handler tests when `backend === 'orca'`. */
   orcaExec?: OrcaRunner;
+  orcaDefaultBin?: string;
+  platform?: NodeJS.Platform;
   searchPath?: () => Promise<string>;
   /** Brings the base branch up to date first, as the daemon does before every job. */
   fetchBase?: (config: Config) => Promise<unknown>;

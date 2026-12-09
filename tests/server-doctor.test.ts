@@ -70,3 +70,34 @@ test('macOS uses launchd and never asks systemd', async (t) => {
   assert.equal(checks['Background service']?.detail, 'launchd');
   assert.equal(calls.some((call) => call.startsWith('systemctl') || call.startsWith('loginctl')), false);
 });
+
+test('server doctor ignores /usr/bin/orca on Linux and non-Orca binaries on macOS, listing only verified Orca on macOS', async (t) => {
+  // Linux with an `orca` binary on PATH (like Ubuntu's GNOME screen reader): never listed or invoked.
+  const linuxHost = host(t, {}, ['gh', 'claude', 'orca']);
+  let linuxProbed = 0;
+  const linuxChecks = byName(await diagnoseHost({
+    ...linuxHost.base,
+    platform: 'linux',
+    orcaExec: async () => { linuxProbed += 1; return '{"ok":true,"result":{"app":{"running":false},"runtime":{"reachable":false,"state":"stopped"}}}'; },
+  }));
+  assert.equal(linuxProbed, 0);
+  assert.doesNotMatch(linuxChecks['Coding agents']?.detail ?? '', /\bOrca\b/);
+
+  // macOS with a non-Orca `orca` binary on PATH (like Plotly): rejected.
+  const macFake = host(t, {}, ['gh', 'claude', 'orca']);
+  const macFakeChecks = byName(await diagnoseHost({
+    ...macFake.base,
+    platform: 'darwin',
+    orcaExec: async () => { throw new Error('Plotly orca: unknown command'); },
+  }));
+  assert.doesNotMatch(macFakeChecks['Coding agents']?.detail ?? '', /\bOrca\b/);
+
+  // macOS with a verified Orca binary: listed.
+  const macReal = host(t, {}, ['gh', 'claude', 'orca']);
+  const macRealChecks = byName(await diagnoseHost({
+    ...macReal.base,
+    platform: 'darwin',
+    orcaExec: async () => '{"ok":true,"result":{"app":{"running":false},"runtime":{"reachable":false,"state":"stopped"}}}',
+  }));
+  assert.match(macRealChecks['Coding agents']?.detail ?? '', /\bOrca\b/);
+});

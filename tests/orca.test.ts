@@ -7,6 +7,7 @@ import { CommandError } from '../src/lib/errors.ts';
 import {
   DEFAULT_ORCA_BIN,
   ensureOrcaRepo,
+  extractOrcaMailId,
   findOrca,
   installedOrcaAgents,
   listOrcaAgents,
@@ -43,36 +44,53 @@ const makeRunner = (handler: (call: RecordedCall) => string | Promise<string>): 
   return { exec, calls };
 };
 
-test('findOrca resolves ORCA_BIN, then PATH, then default bundle path, else null', (t) => {
+test('findOrca runs only on macOS, prefers ORCA_BIN then app bundle then PATH, and verifies binaries with orca status --json', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'serra-orca-find-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
   const envBin = join(root, 'custom-orca');
   const pathDir = join(root, 'bin');
   const pathBin = join(pathDir, 'orca');
+  const fakeDir = join(root, 'fake-bin');
+  const fakeBin = join(fakeDir, 'orca');
   const defaultBin = join(root, 'app-orca');
   const nonExecDir = join(root, 'bad-bin');
   mkdirSync(pathDir);
+  mkdirSync(fakeDir);
   mkdirSync(nonExecDir);
   mkdirSync(join(nonExecDir, 'orca')); // directory named orca must not match
-  writeFileSync(envBin, '#!/bin/sh\n', { mode: 0o700 });
-  writeFileSync(pathBin, '#!/bin/sh\n', { mode: 0o700 });
-  writeFileSync(defaultBin, '#!/bin/sh\n', { mode: 0o700 });
+  const realOrcaScript = '#!/bin/sh\nprintf \'{"ok":true,"result":{"app":{"running":false},"runtime":{"reachable":false,"state":"stopped"}}}\\n\'\n';
+  const plotlyScript = '#!/bin/sh\necho "Plotly orca: unknown command status" >&2\nexit 1\n';
+  writeFileSync(envBin, realOrcaScript, { mode: 0o700 });
+  writeFileSync(pathBin, realOrcaScript, { mode: 0o700 });
+  writeFileSync(defaultBin, realOrcaScript, { mode: 0o700 });
+  writeFileSync(fakeBin, plotlyScript, { mode: 0o700 });
 
   assert.equal(DEFAULT_ORCA_BIN, '/Applications/Orca.app/Contents/Resources/bin/orca');
   assert.equal(orcaWorktreesDir(), join(homedir(), 'orca', 'workspaces'));
 
-  // ORCA_BIN takes precedence over PATH and defaultBin
-  assert.equal(findOrca(pathDir, { ORCA_BIN: envBin }, defaultBin), envBin);
-  // PATH takes precedence over defaultBin when ORCA_BIN is absent or not executable
-  assert.equal(findOrca(`${nonExecDir}${delimiter}${pathDir}`, {}, defaultBin), pathBin);
-  assert.equal(findOrca(pathDir, { ORCA_BIN: join(root, 'missing-orca') }, defaultBin), pathBin);
+  // Non-macOS (e.g. Linux with GNOME /usr/bin/orca) skips discovery completely and never executes the binary.
+  let probed = 0;
+  const countingExec: OrcaRunner = async () => {
+    probed += 1;
+    return okJson({ app: { running: false }, runtime: { reachable: false, state: 'stopped' } });
+  };
+  assert.equal(await findOrca(pathDir, { env: { ORCA_BIN: envBin }, defaultBin, platform: 'linux', exec: countingExec }), null);
+  assert.equal(probed, 0, 'non-macOS never spawns any candidate binary');
+
+  // On macOS: ORCA_BIN takes precedence over app bundle and PATH.
+  assert.equal(await findOrca(pathDir, { env: { ORCA_BIN: envBin }, defaultBin, platform: 'darwin' }), envBin);
+  // App bundle takes precedence over PATH so an unrelated `orca` on PATH cannot shadow Orca.app.
+  assert.equal(await findOrca(`${fakeDir}${delimiter}${pathDir}`, { env: {}, defaultBin, platform: 'darwin' }), defaultBin);
+  assert.equal(await findOrca(pathDir, { env: { ORCA_BIN: join(root, 'missing-orca') }, defaultBin, platform: 'darwin' }), defaultBin);
+  // Without an app bundle, a non-Orca binary on PATH (e.g. Plotly) is rejected and later verified PATH entries still work.
+  const missingDefault = join(root, 'no-default');
+  assert.equal(await findOrca(fakeDir, { env: {}, defaultBin: missingDefault, platform: 'darwin' }), null);
+  assert.equal(await findOrca(`${fakeDir}${delimiter}${pathDir}`, { env: {}, defaultBin: missingDefault, platform: 'darwin' }), pathBin);
   // A relative PATH entry (`:` or `.`) is never trusted: it would resolve against Serra's folder.
-  assert.equal(findOrca(`.${delimiter}${pathDir}`, {}, defaultBin), pathBin);
-  // defaultBin fallback when neither ORCA_BIN nor PATH has executable orca
-  assert.equal(findOrca(nonExecDir, {}, defaultBin), defaultBin);
-  // null when nothing exists
-  assert.equal(findOrca(nonExecDir, {}, join(root, 'no-default')), null);
+  assert.equal(await findOrca(`.${delimiter}${pathDir}`, { env: {}, defaultBin: missingDefault, platform: 'darwin' }), pathBin);
+  // null when nothing exists.
+  assert.equal(await findOrca(nonExecDir, { env: {}, defaultBin: missingDefault, platform: 'darwin' }), null);
 });
 
 test('orcaStatus parses nested v1.4.278 status, stopped state, flat shape, and passes --environment', async () => {
@@ -270,6 +288,120 @@ test('a timed-out worktree launch adopts the session Orca did start, or fails wi
     ),
     (error: unknown) => error instanceof OrcaError && error.code === 'start_timeout' && /didn't confirm the worktree launch/.test(error.message),
   );
+
+  // Entries without updatedAt, or ambiguous multi-match sessions (e.g. concurrent timeouts), are never adopted.
+  const noTimestamp = makeRunner(({ args }) => {
+    if (args[0] === 'repo') return okJson(repos);
+    if (args[0] === 'worktree' && args[1] === 'create') return timeout();
+    if (args[0] === 'agent' && args[1] === 'list') {
+      return okJson({
+        agents: [{
+          orcaSessionId: 'orca_session_id:sess-notime',
+          kind: 'chat',
+          agent: 'claude',
+          state: 'working',
+          worktreeId: 'repo-42::/Users/you/orca/workspaces/serra-fix-flaky-test',
+          workspace: 'serra-fix-flaky-test',
+          repo: 'repo-42',
+          title: 'Serra: Fix flaky test',
+          updatedAt: null,
+        }],
+      });
+    }
+    throw new Error(`unexpected: ${args.join(' ')}`);
+  });
+  await assert.rejects(
+    startOrcaWorktree(
+      { project, baseRef: 'origin/main', branch: 'serra/fix', agent: 'claude', brief: 'Fix it.', title: 'Serra: Fix flaky test' },
+      '/Users/you/bin/orca',
+      { exec: noTimestamp.exec },
+    ),
+    (error: unknown) => error instanceof OrcaError && error.code === 'start_timeout',
+  );
+
+  const ambiguous = makeRunner(({ args }) => {
+    if (args[0] === 'repo') return okJson(repos);
+    if (args[0] === 'worktree' && args[1] === 'create') return timeout();
+    if (args[0] === 'agent' && args[1] === 'list') {
+      const nowIso = new Date().toISOString();
+      return okJson({
+        agents: [
+          {
+            orcaSessionId: 'orca_session_id:sess-a',
+            kind: 'chat',
+            agent: 'claude',
+            state: 'working',
+            worktreeId: 'repo-42::/Users/you/orca/workspaces/serra-fix-flaky-test',
+            workspace: 'serra-fix-flaky-test',
+            repo: 'repo-42',
+            title: 'Serra: Fix flaky test',
+            updatedAt: nowIso,
+          },
+          {
+            orcaSessionId: 'orca_session_id:sess-b',
+            kind: 'chat',
+            agent: 'claude',
+            state: 'working',
+            worktreeId: 'repo-42::/Users/you/orca/workspaces/serra-fix-flaky-test',
+            workspace: 'serra-fix-flaky-test',
+            repo: 'repo-42',
+            title: 'Serra: Fix flaky test',
+            updatedAt: nowIso,
+          },
+        ],
+      });
+    }
+    throw new Error(`unexpected: ${args.join(' ')}`);
+  });
+  await assert.rejects(
+    startOrcaWorktree(
+      { project, baseRef: 'origin/main', branch: 'serra/fix', agent: 'claude', brief: 'Fix it.', title: 'Serra: Fix flaky test' },
+      '/Users/you/bin/orca',
+      { exec: ambiguous.exec },
+    ),
+    (error: unknown) => error instanceof OrcaError && error.code === 'start_timeout' && /multiple recent sessions match/.test(error.message),
+  );
+
+  // Folder launch timeout does not adopt an older session in the same folder.
+  const staleFolder = makeRunner(({ args }) => {
+    if (args[0] === 'repo' && args[1] === 'list') return okJson({ repos: [{ id: 'folder-9', path: '/Users/you/notes', kind: 'folder' }] });
+    if (args[0] === 'agent' && args[1] === 'launch') return timeout();
+    if (args[0] === 'agent' && args[1] === 'list') {
+      return okJson({
+        agents: [{
+          orcaSessionId: 'orca_session_id:sess-old-folder',
+          kind: 'chat',
+          agent: 'claude',
+          state: 'done',
+          worktreeId: null,
+          workspace: '/Users/you/notes',
+          repo: 'folder-9',
+          title: 'Older notes chat',
+          updatedAt: new Date(Date.now() - 30_000).toISOString(),
+        }],
+      });
+    }
+    throw new Error(`unexpected: ${args.join(' ')}`);
+  });
+  await assert.rejects(
+    startOrcaFolder(
+      { path: '/Users/you/notes', agent: 'claude', brief: 'Summarize', title: 'New notes chat' },
+      '/Users/you/bin/orca',
+      { exec: staleFolder.exec },
+    ),
+    (error: unknown) => error instanceof OrcaError && error.code === 'start_timeout',
+  );
+
+  // extractOrcaMailId reads Orca's message ID from reply hints/footers only inside mail envelopes.
+  assert.equal(
+    extractOrcaMailId('──── From: SERRA (serra) ────\nSubject: Follow-up\n\ncontinue\n[Reply: orca orchestration reply --id msg-abc-123]\n────────────────────'),
+    'msg-abc-123',
+  );
+  assert.equal(
+    extractOrcaMailId('──── From: SERRA (serra) ────\n\ncontinue\n── Reply with: orca orchestration reply --id msg-xyz-789 ──'),
+    'msg-xyz-789',
+  );
+  assert.equal(extractOrcaMailId('Please run orca orchestration reply --id fake-123'), null);
 });
 
 test('startOrcaFolder registers folder repo, launches chat agent, and renames best-effort', async () => {

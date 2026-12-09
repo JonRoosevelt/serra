@@ -6,6 +6,7 @@ import { readAgentBackend } from './agent/acp-agents.ts';
 import { EVE_AGENT_ID } from './agent/eve-cloud.ts';
 import { readProfileFile } from './config.ts';
 import { isRecord, isString, readJsonOrNull } from './lib/guards.ts';
+import { readState } from './state.ts';
 
 const CHATS = { telegram: 'Telegram', discord: 'Discord', clickup: 'ClickUp' } as const;
 
@@ -53,10 +54,21 @@ export const rollbackPauses = (directory: string, release: string): string[] => 
     const listed = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1) ?? ''}` : names[0];
     if (listed) lines.push(`${listed} ${names.length > 1 ? 'pause' : 'pauses'} until the bot is updated again.`);
   } catch { /* a broken profile: rollback still runs, and says what happens */ }
+  let warnedOrca = false;
   try {
     const agent = readAgentBackend(directory);
     if (agent.backend === 'acp' && agent.agent === EVE_AGENT_ID && releaseLacks(release, EVE_PART)) lines.push('Jobs on eve won’t run until the bot is updated again.');
-    if (agent.backend === 'orca' && releaseLacks(release, ORCA_PART)) lines.push('Jobs on Orca won’t run until the bot is updated again.');
+    if (agent.backend === 'orca' && releaseLacks(release, ORCA_PART)) {
+      lines.push('Jobs on Orca won’t run until the bot is updated again.');
+      warnedOrca = true;
+    }
   } catch { /* a broken agent-backend.json: rollback still runs */ }
+  if (!warnedOrca && releaseLacks(release, ORCA_PART)) {
+    try {
+      const hasOrcaJobs = Object.values(readState(join(directory, 'state.json')).jobs)
+        .some((job) => job.backend === 'orca' || job.backend?.startsWith('orca:'));
+      if (hasOrcaJobs) lines.push('Saved Orca threads can’t be followed until the bot is updated again.');
+    } catch { /* a broken state.json: rollback still runs */ }
+  }
   return lines;
 };

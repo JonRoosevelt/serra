@@ -289,14 +289,22 @@ test('diagnose() checks Orca executable offline and Orca connection, inner agent
   assert.equal(missingExec.ok, false);
   assert.equal(missingExec.detail, "Serra can't find Orca's `orca` command. Install Orca and try again.");
 
-  // Create executable `orca` on path.
+  // Create verified executable `orca` on path.
   const orcaBin = join(binDir, 'orca');
-  writeFileSync(orcaBin, '#!/bin/sh\n', { mode: 0o755 });
-  const passOffline = await diagnose(config, { offline: true, path: binDir, orcaDefaultBin: missingBundle });
+  writeFileSync(orcaBin, '#!/bin/sh\nprintf \'{"ok":true,"result":{"app":{"running":false},"runtime":{"reachable":false,"state":"stopped"}}}\\n\'\n', { mode: 0o755 });
+  const passOffline = await diagnose(config, { offline: true, path: binDir, orcaDefaultBin: missingBundle, platform: 'darwin' });
   assert.deepEqual(passOffline.find((c) => c.name === 'Orca executable'), {
     name: 'Orca executable',
     ok: true,
     detail: orcaBin,
+  });
+
+  // On non-macOS, Orca executable check fails clearly without running any binary.
+  const linuxOffline = await diagnose(config, { offline: true, path: binDir, orcaDefaultBin: missingBundle, platform: 'linux' });
+  assert.deepEqual(linuxOffline.find((c) => c.name === 'Orca executable'), {
+    name: 'Orca executable',
+    ok: false,
+    detail: 'Orca is only supported on macOS today.',
   });
 
   // Online check: registered vs unregistered project, missing inner agent, and unreachable runtime.

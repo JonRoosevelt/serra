@@ -118,20 +118,20 @@ export interface AgentOption {
   custom: boolean;
 }
 
-/** T3 first (the default), then Orca, then the built-in ACP agents and eve on Vercel (named by its host), then the owner's own. */
+/** T3 first (the default), then Orca on macOS, then the built-in ACP agents and eve on Vercel (named by its host), then the owner's own. */
 export const agentOptions = (
   agents: readonly AcpAgentChoice[],
-  orca?: { installed: boolean },
+  orca?: { installed: boolean; supported?: boolean },
 ): AgentOption[] => [
   { value: 't3', name: 'T3 Code', detail: 'Default · any provider', mark: 't3', disabled: false, custom: false },
-  {
+  ...(orca?.supported === false ? [] : [{
     value: 'orca',
     name: 'Orca',
     detail: orca?.installed ? 'Workspaces · any provider' : 'Not installed',
-    mark: 'orca',
+    mark: 'orca' as const,
     disabled: !(orca?.installed ?? false),
     custom: false,
-  },
+  }]),
   ...[...agents.filter((agent) => !agent.custom), ...agents.filter((agent) => agent.custom)].map((agent): AgentOption => ({
     value: `acp:${agent.id}`,
     name: agent.name,

@@ -29,9 +29,10 @@ export interface DiagnoseOptions {
    * Defaults to Slack's `auth.test` and `users.info`. Tests (and the first-run wizard's test) pass a fake.
    */
   slack?: SlackAccountCheck;
-  /** Injectable Orca CLI runner, search PATH and default app bundle path for deterministic tests. */
+  /** Injectable Orca CLI runner, search PATH, platform and default app bundle path for deterministic tests. */
   orcaExec?: OrcaRunner;
   orcaDefaultBin?: string;
+  platform?: NodeJS.Platform;
   path?: string;
 }
 
@@ -62,7 +63,7 @@ export const nodeProblem = (version: string): string | null => {
 /** Read-only connectivity checks. Never opens a Socket Mode connection or starts a T3 thread. */
 export const diagnose = async (
   config: Config,
-  { offline = false, nodeBinary, slack = slackAccount, orcaExec, orcaDefaultBin, path: customPath }: DiagnoseOptions = {},
+  { offline = false, nodeBinary, slack = slackAccount, orcaExec, orcaDefaultBin, platform, path: customPath }: DiagnoseOptions = {},
 ): Promise<Diagnostic[]> => {
   const results: Diagnostic[] = [];
   const check = async (name: string, work: () => string | Promise<string>): Promise<void> => {
@@ -125,13 +126,16 @@ export const diagnose = async (
   if (settings.backend === 't3') {
     await check('T3 executable', async () => { await run(config.t3Bin, ['thread', 'start', '--help']); return config.t3Bin; });
   } else if (settings.backend === 'orca') {
-    await check('Orca executable', () => {
+    await check('Orca executable', async () => {
       const searchPath = customPath ?? process.env.PATH ?? '';
-      const view = orcaView(
-        settings,
-        searchPath,
-        orcaDefaultBin !== undefined ? { env: {}, defaultBin: orcaDefaultBin } : undefined,
-      );
+      const view = await orcaView(settings, searchPath, {
+        ...(orcaDefaultBin !== undefined ? { env: {}, defaultBin: orcaDefaultBin } : {}),
+        ...(orcaExec ? { exec: orcaExec } : {}),
+        ...(platform !== undefined ? { platform } : {}),
+      });
+      if (!view.supported) {
+        throw new Error('Orca is only supported on macOS today.');
+      }
       if (!view.bin) {
         throw new Error("Serra can't find Orca's `orca` command. Install Orca and try again.");
       }

@@ -177,7 +177,7 @@ export const startDaemon = async (deps: DaemonDeps): Promise<Daemon> => {
     const { chat, connectionOf } = chats;
     // The agent backends jobs run on (src/agent/pool.ts): T3, Orca, and the ACP agent the owner picked. Tests that pass a fake
     // T3 keep the bot's own single-T3 default.
-    const orcaBin = findOrca(orcaSearchPath()) ?? undefined;
+    const orcaBin = await findOrca(orcaSearchPath()) ?? undefined;
     const agents = deps.bot?.agents ?? (deps.bot?.t3 ? undefined : createBackendPool({
       profileDir: config.profileDir, t3: createT3Backend({ bin: config.t3Bin }), ...(orcaBin ? { orcaBin } : {}), log: (message) => logger.info(message),
     }));

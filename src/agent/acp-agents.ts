@@ -12,7 +12,7 @@ import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeFileAtomic } from '../config.ts';
 import { isRecord, parseJson } from '../json-guards.ts';
-import { findOrca } from '../orca.ts';
+import { findOrca, isOrcaBinary, type OrcaRunner } from '../orca.ts';
 import { EVE_AGENT_ID, eveCloudAgent, eveSentence, parseEveCloud, type EveCheck, type EveCloud, type EveSecret } from './eve-cloud.ts';
 
 /** An adapter Serra ships: the npm package, the CLI it drives, and the variable that tells it where that CLI is. */
@@ -460,12 +460,21 @@ export interface AgentBackendView {
 }
 
 export interface OrcaView {
+  /** Whether Orca is supported on this host's operating system (macOS today). */
+  supported: boolean;
   installed: boolean;
   bin: string | null;
   agent: string | null;
   model: string | null;
   effort: string | null;
   environment: string | null;
+}
+
+export interface OrcaViewOptions {
+  env?: NodeJS.ProcessEnv;
+  defaultBin?: string;
+  platform?: NodeJS.Platform;
+  exec?: OrcaRunner;
 }
 
 export interface EveView {
@@ -494,7 +503,8 @@ const isExecutableFile = (file: string): boolean => {
   }
 };
 
-const resolveOrcaBin = (command: string, path: string): string | null => {
+/** Resolves a saved `orca.bin` path or bare command name against absolute entries in `path` without spawning it. */
+export const resolveOrcaBinPath = (command: string, path: string): string | null => {
   if (isAbsolute(command)) return isExecutableFile(command) ? command : null;
   if (command.includes('/')) return null;
   for (const folder of path.split(delimiter)) {
@@ -504,17 +514,33 @@ const resolveOrcaBin = (command: string, path: string): string | null => {
   return null;
 };
 
-/** Orca's state and saved choices for Settings and the CLI: whether `orca` is found, and what is configured. */
-export const orcaView = (
+/** Orca's state and saved choices for Settings and the CLI: whether macOS + verified `orca` is found, and what is configured. */
+export const orcaView = async (
   settings: AgentBackendSettings,
   path: string,
-  options?: { env?: NodeJS.ProcessEnv; defaultBin?: string },
-): OrcaView => {
+  options?: OrcaViewOptions,
+): Promise<OrcaView> => {
+  const platform = options?.platform ?? process.platform;
+  const supported = platform === 'darwin';
   const configured = settings.orca?.bin?.trim();
-  const bin = configured
-    ? resolveOrcaBin(configured, path)
-    : findOrca(path, options?.env, options?.defaultBin);
+  let bin: string | null = null;
+  if (supported) {
+    if (configured) {
+      const candidate = resolveOrcaBinPath(configured, path);
+      if (candidate && await isOrcaBinary(candidate, options?.exec ? { exec: options.exec } : undefined)) {
+        bin = candidate;
+      }
+    } else {
+      bin = await findOrca(path, {
+        ...(options?.env !== undefined ? { env: options.env } : {}),
+        ...(options?.defaultBin !== undefined ? { defaultBin: options.defaultBin } : {}),
+        platform,
+        ...(options?.exec ? { exec: options.exec } : {}),
+      });
+    }
+  }
   return {
+    supported,
     installed: bin !== null,
     bin,
     agent: settings.orca?.agent ?? null,
