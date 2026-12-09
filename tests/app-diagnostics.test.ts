@@ -283,7 +283,7 @@ test('diagnose() checks Orca executable offline and Orca connection, inner agent
   const config = loadConfig({ profileDir: dir, env: {} });
 
   // Missing Orca executable fails offline check and skips T3 / ACP checks.
-  const missingChecks = await diagnose(config, { offline: true, path: binDir, orcaDefaultBin: missingBundle });
+  const missingChecks = await diagnose(config, { offline: true, path: binDir, orcaDefaultBin: missingBundle, platform: 'darwin' });
   assert.equal(missingChecks.some((c) => c.name.startsWith('T3') || c.name === 'Coding agent'), false);
   const missingExec = missingChecks.find((c) => c.name === 'Orca executable')!;
   assert.equal(missingExec.ok, false);
@@ -328,6 +328,7 @@ test('diagnose() checks Orca executable offline and Orca connection, inner agent
     offline: false,
     path: binDir,
     orcaDefaultBin: missingBundle,
+    platform: 'darwin',
     orcaExec,
     slack: async () => 'ok',
   });
@@ -342,6 +343,7 @@ test('diagnose() checks Orca executable offline and Orca connection, inner agent
     offline: false,
     path: binDir,
     orcaDefaultBin: missingBundle,
+    platform: 'darwin',
     orcaExec,
     slack: async () => 'ok',
   });
@@ -356,6 +358,7 @@ test('diagnose() checks Orca executable offline and Orca connection, inner agent
     offline: false,
     path: binDir,
     orcaDefaultBin: missingBundle,
+    platform: 'darwin',
     orcaExec,
     slack: async () => 'ok',
   });
@@ -368,6 +371,7 @@ test('diagnose() checks Orca executable offline and Orca connection, inner agent
     offline: false,
     path: binDir,
     orcaDefaultBin: missingBundle,
+    platform: 'darwin',
     orcaExec,
     slack: async () => 'ok',
   });

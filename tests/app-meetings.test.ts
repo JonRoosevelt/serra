@@ -256,6 +256,7 @@ test('setAgentBackend with orca validates binary, older-release guard, and confi
   const missingHandlers = meetingsHandlers(engineContext(ctxWithPush), {
     searchPath: async () => binDir,
     orcaDefaultBin: missingDefault,
+    platform: 'darwin',
   });
   await assert.rejects(
     async () => missingHandlers.setAgentBackend({ backend: 'orca' }),

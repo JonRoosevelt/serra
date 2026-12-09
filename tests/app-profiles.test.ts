@@ -479,6 +479,7 @@ test('Add… › Profile supports Orca when installed and agentName formats Orca
     launchAgentsDir: f.agents,
     searchPath: async () => binDir,
     orcaDefaultBin: missingBundle,
+    platform: 'darwin',
   });
   await assert.rejects(
     async () => withoutOrca.create({ draft, color: null, agent: 'orca' }),

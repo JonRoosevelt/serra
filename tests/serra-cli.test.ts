@@ -58,13 +58,14 @@ const world = (t: TestContext, bots: [id: string, name: string][] = [['friday', 
   const restarts: string[] = [];
   const restartedBy: World['restartedBy'] = [];
   const tools = { ...keychain.tools, op: join(root, 'no-op') };
-  const build = (context: CoreContext) => ({
+  const buildFor = (platform: string) => (context: CoreContext) => ({
     ...createEngine(context),
     ...(options.binDir !== undefined || options.orcaDefaultBin !== undefined
       ? {
           meetings: meetingsHandlers(context, {
             ...(options.binDir !== undefined ? { searchPath: async () => options.binDir! } : {}),
             ...(options.orcaDefaultBin !== undefined ? { orcaDefaultBin: options.orcaDefaultBin } : {}),
+            platform: platform === 'darwin' ? 'darwin' : 'linux',
           }),
         }
       : {}),
@@ -88,7 +89,7 @@ const world = (t: TestContext, bots: [id: string, name: string][] = [['friday', 
         stdout: (text) => { out += text; }, stderr: (text) => { err += text; },
         stdinIsTTY: stdin === undefined, readStdin: async () => stdin ?? '',
         env: { PATH: process.env.PATH, ...env }, platform, root,
-        engine: (dir) => cliEngine({ root, profileDir: dir, platform, build }),
+        engine: (dir) => cliEngine({ root, profileDir: dir, platform, build: buildFor(platform) }),
         restartService: async (dir) => { restarts.push(dir); restartedBy.push('service'); },
         botCommand: async (list, log, error) => {
           log(`bot ${list.join(' ')}`);
@@ -375,6 +376,13 @@ test('agent list and set: T3, Orca, or an installed agent; an unknown one is a u
   const unknown = await w.run(['agent', 'set', 'nobody', '--json']);
   assert.equal(unknown.code, EXIT.usage);
   assert.match(String((unknown.json!.error as { fix: string }).fix), /Use t3 or one of/);
+
+  // On Linux, `agent list` hides Orca and `agent set orca` refuses with needs_user.
+  const linuxList = await w.run(['agent', 'list', '--json'], { platform: 'linux' });
+  assert.equal(linuxList.code, EXIT.ok);
+  assert.equal((linuxList.json!.agents as { id: string }[]).some((entry) => entry.id === 'orca'), false);
+  const linuxSet = await w.run(['agent', 'set', 'orca', '--json'], { platform: 'linux' });
+  assert.equal(linuxSet.code, EXIT.needsUser);
 });
 
 test('a suggestion waits in the approval queue and becomes knowledge only when the owner approves it in the app', async (t) => {
