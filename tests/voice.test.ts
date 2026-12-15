@@ -9,8 +9,8 @@ import { createVoiceSession, type VoiceEngine } from '../app/main/voice/session.
 import { safeForSpeech, spokenLead } from '../app/main/voice/speech.logic.ts';
 import { chatBackend, jobName, lines, parseUtterance, targetsFrom } from '../app/main/voice/voice.logic.ts';
 import { baselineOf, newWatch, observe, type Line, type Watch } from '../app/main/voice/watch.logic.ts';
-import { captionPieces, elapsed, hotkeyLabel, moodOf } from '../app/renderer/voice/pill.logic.ts';
-import { AUTOMATIC, keycaps, needsBetterVoice, readShortcut, voiceRows } from '../app/renderer/screens/settings/voice-settings.logic.ts';
+import { captionPieces, elapsed, hasResponse, hotkeyLabel, moodOf, pickerMove, PILL_GLASS, PILL_INK, PILL_RAISE, statusLine } from '../app/renderer/voice/pill.logic.ts';
+import { AUTOMATIC, heldKeycaps, keycaps, needsBetterVoice, readShortcut, voiceRows } from '../app/renderer/screens/settings/voice-settings.logic.ts';
 import { readPrefs } from '../app/main/prefs.ts';
 
 // --- What is spoken -------------------------------------------------------------------------------------------------
@@ -177,6 +177,10 @@ test('the pill shows shortcuts the Mac way and lights caption words as they are 
   const pieces = captionPieces('Fixed the bug.', 7, true);
   assert.deepEqual(pieces.map((piece) => piece.state), ['said', 'said', 'now', 'ahead', 'ahead']);
   assert.ok(captionPieces('Fixed the bug.', 0, false).every((piece) => piece.state === 'said'));
+  // As the helper reports it: the word's start plus its length, so the word ending there is the one being said.
+  assert.deepEqual(captionPieces('Fixed the bug.', 5, true).map((piece) => piece.state), ['now', 'ahead', 'ahead', 'ahead', 'ahead']);
+  assert.deepEqual(captionPieces('Fixed the bug.', 9, true).map((piece) => piece.state), ['said', 'said', 'now', 'ahead', 'ahead']);
+  assert.ok(captionPieces('Fixed the bug.', 0, true).every((piece) => piece.state === 'ahead'));
   assert.equal(elapsed(0, 45_000), '45s');
   assert.equal(elapsed(0, 5 * 60_000), '5m');
   assert.equal(moodOf({ phase: 'idle', card: null, elsewhere: null, notice: null }), 'rest');
@@ -421,4 +425,70 @@ test('a voice chosen in Settings is used at once, and again whenever the speech 
   voice.session.preview('daniel');
   const sample = voice.commands.at(-1);
   assert.ok(sample?.cmd === 'speak' && sample.voice === 'daniel' && sample.text === lines.sample());
+});
+
+// The bubble floats over any app; its glass is least dark at the top edge, over a white window. Its greys are read there.
+type Rgba = [number, number, number, number];
+const parseRgba = (css: string): Rgba => {
+  const parts = /rgba?\(([^)]+)\)/.exec(css)?.[1]?.split(',').map(Number) ?? [];
+  assert.ok(parts.length >= 3, `can't read ${css}`);
+  return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0, parts[3] ?? 1];
+};
+const overColour = ([r, g, b, a]: Rgba, [br, bg, bb]: Rgba): Rgba => [r * a + br * (1 - a), g * a + bg * (1 - a), b * a + bb * (1 - a), 1];
+const lightness = ([r, g, b]: Rgba): number => {
+  const channel = (value: number): number => { const v = value / 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+};
+const contrastOn = (text: Rgba, back: Rgba): number => {
+  const [high, low] = [lightness(overColour(text, back)), lightness(back)].sort((x, y) => y - x);
+  return ((high ?? 0) + 0.05) / ((low ?? 0) + 0.05);
+};
+
+test('every word in the voice bubble reads at AA, even over a white window', () => {
+  const glass = overColour(parseRgba(PILL_GLASS.top), [255, 255, 255, 1]);
+  const control = overColour([255, 255, 255, PILL_RAISE], glass);
+  const rows: [string, string, Rgba][] = [
+    ['what was heard', PILL_INK.ink, glass],
+    ['a second line on a control', PILL_INK.soft, control],
+    ['a hint, time or target on a control', PILL_INK.faint, control],
+    ['words the voice hasn’t reached', PILL_INK.ahead, glass],
+  ];
+  for (const [what, ink, back] of rows) {
+    const ratio = contrastOn(parseRgba(ink), back);
+    assert.ok(ratio >= 4.5, `${what} reads at ${ratio.toFixed(2)}:1`);
+  }
+  // Still a step between them: said words stand out from those ahead, and hints from second lines.
+  assert.ok(parseRgba(PILL_INK.ahead)[3] < parseRgba(PILL_INK.faint)[3] && parseRgba(PILL_INK.faint)[3] < parseRgba(PILL_INK.soft)[3]);
+});
+
+test('the bubble shows a card only when there is an answer, a question, a job or a notice', () => {
+  const none = { activity: null, caption: null, card: null, elsewhere: null, notice: null };
+  assert.equal(hasResponse(none), false);
+  assert.equal(hasResponse({ ...none, notice: { text: 'Voice needs macOS 26.', tone: 'warn' } }), true);
+  assert.equal(hasResponse({ ...none, caption: { id: 'c1', text: 'Done.', upTo: 0, speaking: false } }), true);
+});
+
+test('the job picker moves with the arrow keys, wrapping, and jumps with Home and End', () => {
+  assert.equal(pickerMove(0, 'ArrowDown', 3), 1);
+  assert.equal(pickerMove(2, 'ArrowDown', 3), 0);
+  assert.equal(pickerMove(0, 'ArrowUp', 3), 2);
+  assert.equal(pickerMove(1, 'Home', 3), 0);
+  assert.equal(pickerMove(0, 'End', 3), 2);
+  assert.equal(pickerMove(0, 'a', 3), null);
+  assert.equal(pickerMove(0, 'ArrowDown', 0), null);
+});
+
+test('the capsule names where the words go as the picker does, and says when they are on their way', () => {
+  const view = { ring: null, typing: false, available: true };
+  const job = { id: 'b', kind: 'job' as const, title: 'Ship the billing fix' };
+  const fresh = { id: 'new', kind: 'new' as const, title: 'New job' };
+  assert.equal(statusLine({ ...view, phase: 'idle', target: fresh }), 'New job');
+  assert.equal(statusLine({ ...view, phase: 'speaking', target: job }), 'Ship the billing fix');
+  assert.equal(statusLine({ ...view, phase: 'review', target: fresh }), 'Sending to a new job');
+  assert.equal(statusLine({ ...view, phase: 'idle', typing: true, target: job }), 'Ship the billing fix · Return to send');
+});
+
+test('the shortcut recorder shows the modifiers being held, in the Mac\'s order', () => {
+  assert.deepEqual(heldKeycaps({ metaKey: true, ctrlKey: false, altKey: true, shiftKey: true }), ['⌥', '⇧', '⌘']);
+  assert.deepEqual(heldKeycaps({ metaKey: false, ctrlKey: false, altKey: false, shiftKey: false }), []);
 });
