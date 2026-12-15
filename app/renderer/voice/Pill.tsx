@@ -1,17 +1,33 @@
 // The voice bubble (app/main/voice): a capsule at the bottom of the screen with the orb, what was heard and where it
 // goes, and above it a card with Serra's answer, word by word as it is spoken, or the question a job waits on. It is a
 // view of the main process's `VoiceView` only; every button is a `voice.act`.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { ArrowUp, Check, ChevronDown, CornerDownLeft, ExternalLink, Keyboard, Mic, Pencil, Plus, ShieldAlert, Square, Volume2, VolumeX, X } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { ArrowUp, Check, ChevronDown, CircleHelp, CornerDownLeft, ExternalLink, Keyboard, Mic, Pencil, Plus, ShieldAlert, Square, Volume2, VolumeX, X } from 'lucide-react';
 import type { VoiceAction, VoiceTarget, VoiceView } from '../../../src/api.ts';
+import { applyAccent } from '../accent.logic.ts';
 import { serra } from '../bridge.ts';
+import { useLingering } from '../ui/Dialog.tsx';
 import { Orb } from './Orb.tsx';
-import { activityLabel, captionPieces, elapsed, hotkeyLabel, moodOf, statusLine } from './pill.logic.ts';
+import { activityLabel, captionPieces, elapsed, hasResponse, hotkeyLabel, moodOf, pickerMove, pillStyle, statusLine } from './pill.logic.ts';
 import { playCue } from './sounds.ts';
 import { Wave } from './Wave.tsx';
 import './pill.css';
 
 const act = (action: VoiceAction): void => { void serra()?.voice.act(action).catch(() => {}); };
+
+/** The glass and its greys (pill.logic.ts), set once on the stage. */
+const STAGE_STYLE = pillStyle();
+
+/**
+ * The bubble's main buttons and focus ring wear the accent picked in Settings › Appearance. It is read when the page
+ * loads (the window is still hidden then, so the first show has it) and again each time the bubble shows or hides, so a
+ * change made in the main window is there the next time it is called up.
+ */
+const useAccent = (shown: boolean): void => {
+  useEffect(() => {
+    void serra()?.app.getPrefs().then((prefs) => applyAccent(prefs.accent, document.documentElement)).catch(() => {});
+  }, [shown]);
+};
 
 /** Re-renders every `ms` while `on`, for the card's "12s". */
 const useNow = (on: boolean, ms = 1000): number => {
@@ -68,22 +84,81 @@ const Ring = ({ ring }: { ring: NonNullable<VoiceView['ring']> }) => {
 
 const StatusDot = ({ state }: { state: string }) => <span className="vp-dot" data-state={state} aria-hidden="true" />;
 
-/** Serra's words, lit up as the voice reaches them. */
-const Caption = ({ caption }: { caption: NonNullable<VoiceView['caption']> }) => (
-  <p className="vp-caption" aria-live="polite">
-    {captionPieces(caption.text, caption.upTo, caption.speaking).map((piece, index) => (
-      <span key={index} data-state={piece.state}>{piece.text}</span>
-    ))}
-  </p>
-);
+/**
+ * Whether a scrolling box has more below what shows: kept true to its size, which changes when a question or notice
+ * arrives under it or goes away, and to its scroll position. Drives the fade at its lower edge (`data-more`).
+ */
+const useHasMore = <T extends HTMLElement>(): [RefObject<T | null>, boolean, () => void] => {
+  const box = useRef<T>(null);
+  const [more, setMore] = useState(false);
+  const measure = useCallback(() => {
+    const element = box.current;
+    if (element) setMore(element.scrollTop + element.clientHeight < element.scrollHeight - 1);
+  }, []);
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (!element) return undefined;
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    for (const child of element.children) observer.observe(child);
+    return () => observer.disconnect();
+  }, [measure]);
+  return [box, more, measure];
+};
+
+/** How long a scroll by hand keeps the caption from following the voice. */
+const HAND_SCROLL_MS = 3000;
+
+/**
+ * Serra's words, lit up as the voice reaches them. A long answer scrolls, its lower edge fading while there is more, and
+ * it follows the word being said unless it was just scrolled by hand.
+ */
+const Caption = ({ caption }: { caption: NonNullable<VoiceView['caption']> }) => {
+  const [box, more, measure] = useHasMore<HTMLParagraphElement>();
+  const handScrolled = useRef(-Infinity);
+  useLayoutEffect(measure, [caption.text, measure]);
+  useLayoutEffect(() => {
+    const element = box.current;
+    const now = element?.querySelector('[data-state="now"]');
+    if (!element || !now || performance.now() - handScrolled.current < HAND_SCROLL_MS) return;
+    // Keep the word a line clear of the fade at the bottom; instant, so Reduce Motion needs nothing else.
+    const word = now.getBoundingClientRect();
+    const view = element.getBoundingClientRect();
+    const below = word.bottom - (view.bottom - 32);
+    if (below > 0) element.scrollTop += below;
+    else if (word.top < view.top) element.scrollTop -= view.top - word.top;
+  }, [caption.upTo, box]);
+  // A new answer starts at its top, following the voice again (the element stays, so the live region keeps speaking).
+  useLayoutEffect(() => {
+    if (box.current) box.current.scrollTop = 0;
+    handScrolled.current = -Infinity;
+    measure();
+  }, [caption.id, box, measure]);
+  const byHand = (): void => { handScrolled.current = performance.now(); };
+  return (
+    <p ref={box} className="vp-caption" aria-live="polite" data-more={more} onScroll={measure} onWheel={byHand} onPointerDown={byHand}>
+      {captionPieces(caption.text, caption.upTo, caption.speaking).map((piece, index) => (
+        <span key={index} data-state={piece.state}>{piece.text}</span>
+      ))}
+    </p>
+  );
+};
+
+/** A question's words, scrolling when they are long, so its answers stay in view under them. */
+const QuestionText = ({ text }: { text: string }) => {
+  const [box, more, measure] = useHasMore<HTMLParagraphElement>();
+  useLayoutEffect(measure, [text, measure]);
+  return <p ref={box} className="vp-question-text" data-more={more} onScroll={measure}>{text}</p>;
+};
 
 const Question = ({ card }: { card: NonNullable<VoiceView['card']> }) => (
   <div className="vp-question" data-permission={card.permission}>
     <div className="vp-question-head">
-      <ShieldAlert size={15} strokeWidth={2.2} aria-hidden="true" />
+      {card.permission ? <ShieldAlert size={15} strokeWidth={2.2} aria-hidden="true" /> : <CircleHelp size={15} strokeWidth={2.2} aria-hidden="true" />}
       <span>{card.permission ? 'Permission needed' : card.header || 'Question'}</span>
     </div>
-    <p className="vp-question-text">{card.question}</p>
+    <QuestionText text={card.question} />
     <div className="vp-options">
       {card.options.map((option, index) => (
         <button key={option.value} type="button" className="vp-option" data-primary={index === 0} onClick={() => act({ kind: 'answer', value: option.value })}>
@@ -106,14 +181,20 @@ const Notice = ({ notice }: { notice: NonNullable<VoiceView['notice']> }) => {
   );
 };
 
+/** A card above the capsule. One that is going away fades out, takes no clicks and is left out of the hit test. */
+const cardProps = (leaving: boolean, className = '') => ({
+  className: `vp-card${className ? ` ${className}` : ''}${leaving ? '' : ' vp-hit'}`,
+  'data-leaving': leaving || undefined,
+  inert: leaving || undefined,
+});
+
 /** Above the capsule: the job the words went to, then what Serra says, or what the job is waiting on. */
-const Response = ({ view, now }: { view: VoiceView; now: number }) => {
+const Response = ({ view, now, leaving }: { view: VoiceView; now: number; leaving: boolean }) => {
   const { activity, caption, card, elsewhere, notice } = view;
-  if (!activity && !caption && !card && !elsewhere && !notice) return null;
   const canOpen = activity !== null || card !== null || elsewhere !== null;
   return (
-    <section className="vp-card vp-hit" aria-label="Serra">
-      {activity || view.demo ? (
+    <section {...cardProps(leaving)} aria-label="Serra">
+      {canOpen || view.demo ? (
         <header className="vp-card-head">
           {activity ? (
             <>
@@ -142,16 +223,38 @@ const Response = ({ view, now }: { view: VoiceView; now: number }) => {
 
 const ROW_META: Record<NonNullable<VoiceTarget['status']>, string> = { waiting: 'needs you', running: 'working', idle: 'earlier', failed: 'stopped' };
 
-const Picker = ({ view, close }: { view: VoiceView; close: () => void }) => {
+const PICKER_ID = 'vp-picker-list';
+
+/**
+ * Where the words go: a list of jobs. It takes focus on the current one when it opens; ↑ ↓ Home End move, Return or a
+ * click picks, Esc closes (Pill's key handler) and gives focus back to the line that opened it.
+ */
+const Picker = ({ view, close, leaving }: { view: VoiceView; close: () => void; leaving: boolean }) => {
   const pick = (target: VoiceTarget): void => { act({ kind: 'target', id: target.id }); close(); };
   const key = hotkeyLabel(view.hotkey);
+  const [list, more, measure] = useHasMore<HTMLUListElement>();
+  useLayoutEffect(measure, [view.targets.length, measure]);
+  const current = Math.max(0, view.targets.findIndex((target) => target.id === view.target.id));
+  useEffect(() => {
+    if (leaving) return;
+    // When it opens (the current row changes only by picking, which closes it): moving between rows is the keys' job.
+    list.current?.querySelectorAll<HTMLButtonElement>('[role="option"]')[current]?.focus();
+  }, [leaving, current, list]);
+  const onKeyDown = (event: KeyboardEvent<HTMLUListElement>): void => {
+    const options = [...(list.current?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? [])];
+    const from = options.findIndex((option) => option === document.activeElement);
+    const next = pickerMove(from < 0 ? current : from, event.key, options.length);
+    if (next === null) return;
+    event.preventDefault();
+    options[next]?.focus();
+  };
   return (
-    <section className="vp-card vp-picker vp-hit" aria-label="Where your words go">
-      <div className="vp-picker-title">Talk to</div>
-      <ul role="listbox" aria-label="Jobs">
-        {view.targets.map((target) => (
-          <li key={target.id}>
-            <button type="button" role="option" aria-selected={target.id === view.target.id} className="vp-row" onClick={() => pick(target)}>
+    <section {...cardProps(leaving, 'vp-picker')} aria-label="Where your words go">
+      <div className="vp-picker-title" id="vp-picker-title">Talk to</div>
+      <ul ref={list} id={PICKER_ID} role="listbox" aria-labelledby="vp-picker-title" data-more={more} onScroll={measure} onKeyDown={onKeyDown}>
+        {view.targets.map((target, index) => (
+          <li key={target.id} role="none">
+            <button type="button" role="option" tabIndex={index === current ? 0 : -1} aria-selected={target.id === view.target.id} className="vp-row" onClick={() => pick(target)}>
               {target.kind === 'new' ? <span className="vp-row-icon"><Plus size={13} strokeWidth={2.4} /></span> : <StatusDot state={target.status ?? 'idle'} />}
               <span className="vp-row-title">{target.kind === 'new' ? 'New job' : target.title}</span>
               {target.status && target.kind === 'job' ? <span className="vp-row-meta">{ROW_META[target.status]}</span> : null}
@@ -181,7 +284,7 @@ const LiveTranscript = ({ text }: { text: string }) => {
   return <span ref={line} className="vp-transcript vp-live" data-overflow={overflow}><span>{text}</span></span>;
 };
 
-const Capsule = ({ view, openPicker }: { view: VoiceView; openPicker: () => void }) => {
+const Capsule = ({ view, picking, openPicker, trigger }: { view: VoiceView; picking: boolean; openPicker: () => void; trigger: RefObject<HTMLButtonElement | null> }) => {
   const input = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState(view.draft);
   useEffect(() => { if (view.typing) { setDraft(view.draft); input.current?.focus(); } }, [view.typing, view.draft]);
@@ -219,7 +322,16 @@ const Capsule = ({ view, openPicker }: { view: VoiceView; openPicker: () => void
       </button>
       <div className="vp-body">
         <div className="vp-primary">{primary}</div>
-        <button type="button" className="vp-target" onClick={openPicker} aria-label="Choose where your words go">
+        <button
+          ref={trigger}
+          type="button"
+          className="vp-target"
+          onClick={openPicker}
+          aria-label={`Where your words go: ${statusLine(view)}`}
+          aria-haspopup="listbox"
+          aria-expanded={picking}
+          aria-controls={picking ? PICKER_ID : undefined}
+        >
           <CornerDownLeft size={11} strokeWidth={2.4} aria-hidden="true" />
           <span>{statusLine(view)}</span>
           <ChevronDown size={11} strokeWidth={2.4} aria-hidden="true" />
@@ -237,7 +349,7 @@ const Capsule = ({ view, openPicker }: { view: VoiceView; openPicker: () => void
             <IconButton label="Send now" primary onClick={() => act({ kind: 'send' })}><ArrowUp size={16} strokeWidth={2.6} /></IconButton>
           </>
         ) : phase === 'thinking' || phase === 'sending' ? (
-          <span className="vp-spinner" aria-label={phase === 'sending' ? 'Sending' : 'Finishing'} />
+          <span className="vp-spinner" role="img" aria-label={phase === 'sending' ? 'Sending' : 'Finishing'} />
         ) : phase === 'speaking' ? (
           <>
             <IconButton label={view.muted ? 'Unmute' : 'Mute'} onClick={() => act({ kind: 'mute' })}>{view.muted ? <VolumeX size={15} strokeWidth={2.2} /> : <Volume2 size={15} strokeWidth={2.2} />}</IconButton>
@@ -264,7 +376,14 @@ const Capsule = ({ view, openPicker }: { view: VoiceView; openPicker: () => void
 export const Pill = () => {
   const [view, setView] = useState<VoiceView | null>(null);
   const [picking, setPicking] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   const lastCue = useRef<number | null>(null);
+  /** Closes the picker. */
+  const closePicker = useCallback(() => {
+    setPicking(false);
+    // Focus that was in it goes back where the person was: the message they are typing, or the line that opened it.
+    if (document.activeElement?.closest('.vp-picker')) (document.querySelector<HTMLElement>('.vp-input') ?? trigger.current)?.focus();
+  }, []);
 
   useEffect(() => {
     const bridge = serra();
@@ -282,26 +401,38 @@ export const Pill = () => {
     if (!first || Date.now() - cue.at < 1500) playCue(cue.kind);
   }, [view?.cue]);
 
-  useEffect(() => { if (view && !view.shown) setPicking(false); }, [view]);
+  // Starting to talk, sending or hiding closes the picker: the card above is the answer's again. Only on the change, so a
+  // picker opened mid-answer stays open while the level and the words keep coming.
+  const shown = view?.shown ?? false;
+  const phase = view?.phase ?? 'idle';
+  useEffect(() => { setPicking(false); }, [shown, phase]);
 
   const onKey = useCallback((event: globalThis.KeyboardEvent) => {
     if (event.key !== 'Escape') return;
-    if (picking) { setPicking(false); return; }
+    if (picking) { closePicker(); return; }
     act({ kind: view?.phase === 'idle' && !view.typing ? 'dismiss' : 'cancel' });
-  }, [picking, view]);
+  }, [picking, view, closePicker]);
   useEffect(() => {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onKey]);
 
   useHitTest(view?.shown === true);
+  useAccent(view?.shown === true);
   const now = useNow(view?.activity !== null && view?.activity !== undefined);
+  // The card above the capsule, kept a moment after it goes so it can fade out like the app's dialogs.
+  const slot = !view ? null : picking ? 'picker' : hasResponse(view) ? 'response' : null;
+  const keptSlot = useLingering(slot);
+  const keptView = useLingering(slot ? view : null);
   if (!view) return null;
+  const leaving = slot === null;
+  const cardView = leaving ? keptView ?? view : view;
   return (
-    <main className="vp-stage" data-shown={view.shown}>
+    <main className="vp-stage" data-shown={view.shown} style={STAGE_STYLE}>
       <div className="vp-stack">
-        {picking ? <Picker view={view} close={() => setPicking(false)} /> : <Response view={view} now={now} />}
-        <Capsule view={view} openPicker={() => setPicking((open) => !open)} />
+        {keptSlot === 'picker' ? <Picker view={cardView} close={closePicker} leaving={leaving} />
+          : keptSlot === 'response' && hasResponse(cardView) ? <Response view={cardView} now={now} leaving={leaving} /> : null}
+        <Capsule view={view} picking={picking} trigger={trigger} openPicker={() => setPicking((open) => !open)} />
       </div>
     </main>
   );
