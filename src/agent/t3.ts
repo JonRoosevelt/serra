@@ -43,6 +43,8 @@ export interface T3BackendOptions {
   session?: () => Promise<T3Session>;
   /** T3's question bridge (Slack question cards); the real one when absent. */
   questions?: { listQuestions: typeof listQuestions; answerQuestion: typeof answerQuestion };
+  /** The clock a usage limit's reset time is checked against; `Date.now` when absent. */
+  now?: () => number;
 }
 
 const missing = (what: string): Error => new Error(`Serra's T3 layer can't ${what} here.`);
@@ -52,6 +54,7 @@ export const createT3Backend = ({
   cli = { startThread, startFolderThread, showThread, sendToThread, configureThread, findThreads, ensureProject },
   session: openSession = () => openT3Session({ bin }),
   questions = { listQuestions, answerQuestion },
+  now = Date.now,
 }: T3BackendOptions): AgentBackend => {
   let opened: Promise<T3Session> | null = null;
   const session = (): Promise<T3Session> => (opened ??= openSession());
@@ -116,6 +119,7 @@ export const createT3Backend = ({
       ...(errorText ? { error: errorText } : {}),
       ...(detail.thread.errorKind ? { errorKind: detail.thread.errorKind } : detail.thread.lastErrorClass ? { errorKind: detail.thread.lastErrorClass } : {}),
       ...(detail.thread.resetAt ? { resetAt: detail.thread.resetAt } : detail.thread.usageLimitResetAt ? { resetAt: detail.thread.usageLimitResetAt } : {}),
+      nowMs: now(),
     });
     return {
       ...detail,

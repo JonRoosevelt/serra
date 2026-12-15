@@ -65,6 +65,7 @@ test('T3 backend surfaces top-level thread show error as rate_limit and reconfig
   const configured: string[][] = [];
   const t3 = createT3Backend({
     bin: '/Users/you/.t3/bin/t3',
+    now: () => NOW,
     cli: {
       showThread: (id, bin, count) => showThread(id, bin, count, async () => JSON.stringify({
         thread: { threadId: id, link: 'https://t3.example/t/1', status: 'failed', latestRunId: 'run-1', activeRunId: null },
