@@ -349,9 +349,10 @@ export const createBot = ({
 
   /** Jobs whose thread was told Orca is down during this outage, so a 15 s poll doesn't repeat it. */
   const orcaDownNotified = new Set<string>();
-  /** Tells the thread once that Orca can't be reached; a later successful read clears the mark for the next outage. */
-  const noticeOrcaDown = async (key: string, job: Pick<Job, 'channel' | 'threadTs'>, error: unknown): Promise<void> => {
-    if (!(error instanceof OrcaError) || (error.code !== 'runtime_unavailable' && error.code !== 'missing_binary')
+  /** Tells a followed job's thread once that Orca can't be reached; idle follow-up checks stay quiet. */
+  const noticeOrcaDown = async (key: string, job: Pick<Job, 'channel' | 'threadTs' | 'phase'>, error: unknown): Promise<void> => {
+    if (!followed(job.phase)
+      || !(error instanceof OrcaError) || (error.code !== 'runtime_unavailable' && error.code !== 'missing_binary')
       || orcaDownNotified.has(key)) return;
     orcaDownNotified.add(key);
     await notify(job.channel, job.threadTs, { kind: 'orca-unavailable' })
