@@ -1721,7 +1721,7 @@ export const createBot = ({
           logger.error(`Polling ${key} (${job.backend ?? 't3'} thread ${job.threadId}) failed: ${errorMessage(error)}`);
           await noticeOrcaDown(key, job, error);
           if ((job.backend ?? 't3') === 't3' && isThreadGone(error)) {
-            await exclusive(key, () => dropGoneThread(key)).catch((failure: unknown) => logger.warn(`Couldn't clear ${key}: ${errorMessage(failure)}`));
+            await exclusive(key, () => dropGoneThread(key, job.threadId)).catch((failure: unknown) => logger.warn(`Couldn't clear ${key}: ${errorMessage(failure)}`));
           }
         }
       }
@@ -1749,14 +1749,16 @@ export const createBot = ({
     if (cardOf(job)) await clearQuestion(key, getJob(key) ?? job);
     const cleared = await clearEyes(job);
     await finishLoading(key, job);
-    updateJob(key, (latest) => ({ ...withoutReactions(latest, cleared), phase: settle(), limitRecovery: undefined }));
+    updateJob(key, (latest) => ({ ...withoutReactions(latest, cleared), phase: settle() }));
   };
 
   /** A deleted T3 thread never answers again, so its job stops being followed. */
-  const dropGoneThread = async (key: string): Promise<void> => {
+  const dropGoneThread = async (key: string, threadId: string): Promise<void> => {
     const job = getJob(key);
-    if (!job) return;
+    // A fallback picked during the failed read has already moved the job to another thread.
+    if (!job || job.threadId !== threadId) return;
     await clearJob(key, job);
+    updateJob(key, () => ({ limitRecovery: undefined }));
     goneThreads.add(job.threadId);
     logger.warn(`T3 no longer has thread ${job.threadId}: stopped following ${key}.`);
     events('job_reconciled', { key, t3ThreadId: job.threadId, gone: true });

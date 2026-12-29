@@ -1321,11 +1321,11 @@ test('at start, a job T3 is still running, or whose finished run is unposted, is
   assert.equal(await listedGroup(f), 'done');
 });
 
-test('a job whose T3 thread was deleted is cleared and not polled again', async (t) => {
+for (const said of ['is no longer available. Thread ids belong to one environment.', 'was not found.']) test(`a job whose T3 thread was deleted is cleared and not polled again ("${said}")`, async (t) => {
   let gone: Error | null = null;
   const f = fixture(t, undefined, { allowErrors: true, failShow: () => gone });
   await f.say(SAM, `<@${BOT}> how does scoring work?`, true);
-  gone = new Error('t3 thread show exited 1: Thread mcp:abc is no longer available. Thread ids belong to one environment.');
+  gone = new Error(`t3 thread show exited 1: Thread mcp:abc ${said}`);
   await f.bot.poll();
   const [key, job] = savedJob(f);
   assert.equal(job.phase.state, 'idle');
